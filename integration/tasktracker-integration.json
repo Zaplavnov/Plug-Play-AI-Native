@@ -1,0 +1,269 @@
+{
+  "schema_version": 1,
+  "kind": "integration_package",
+  "source": {
+    "commit": "9d593df33e2b5baba0b274cc3b0913ed6634df24",
+    "catalog_sha256": "c57e655dff7de8128708f44f64965ce284cdd6fcab5c808325d9a07ad7263f76"
+  },
+  "compiler_model": "gpt-5.6-sol",
+  "operations": [
+    {
+      "capability_id": "show_project_board",
+      "inputs": {
+        "project_id": {
+          "type": "integer",
+          "description": "Числовой идентификатор проекта."
+        }
+      },
+      "steps": [
+        {
+          "id": "get_project_board",
+          "method": "GET",
+          "path": "/api/projects/:id/board",
+          "path_params": {
+            "id": {
+              "kind": "input",
+              "name": "project_id"
+            }
+          },
+          "body": null,
+          "only_if_all_true": null
+        }
+      ],
+      "title": "Показать доску проекта",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "project_id": {
+            "type": "integer",
+            "description": "Числовой идентификатор проекта."
+          }
+        },
+        "required": [
+          "project_id"
+        ],
+        "additionalProperties": false
+      },
+      "review_required": true,
+      "limitations": [],
+      "evidence": [
+        {
+          "path": "server/index.js",
+          "start": 102,
+          "end": 105,
+          "excerpt": "app.get('/api/projects', async () => store.listProjects());\napp.post('/api/projects', async (req, reply) => reply.code(201).send(store.createProject(req.body)));\napp.get('/api/projects/:id/board', async (req) => store.getBoard(id(req)));\napp.patch('/api/projects/:id', async (req) => store.updateProject(id(req), req.body));"
+        },
+        {
+          "path": "server/db.js",
+          "start": 620,
+          "end": 626,
+          "excerpt": "export function getBoard(projectId = defaultProjectId()) {\n  const project = getProject(projectId);\n  const columns = listColumns(project.id);\n  const tasks = withSubtasks(\n    q('SELECT t.* FROM tasks t JOIN columns c ON c.id = t.column_id WHERE t.archived = 0 AND c.project_id = ? ORDER BY t.column_id, t.position').all(project.id)\n  );\n  return { project, columns, tasks, tags: listTags() };"
+        }
+      ]
+    },
+    {
+      "capability_id": "set_two_hour_estimate_and_add_ai_tag",
+      "inputs": {
+        "task_id": {
+          "type": "integer",
+          "description": "Числовой идентификатор задачи."
+        },
+        "estimate_minutes": {
+          "type": "integer",
+          "description": "Оценка задачи в целых минутах; в описанном сценарии — 120 минут."
+        },
+        "tag": {
+          "type": "string",
+          "description": "Добавляемый тег; в описанном сценарии — ai."
+        }
+      },
+      "steps": [
+        {
+          "id": "get_task_tags",
+          "method": "GET",
+          "path": "/api/tasks/:id",
+          "path_params": {
+            "id": {
+              "kind": "input",
+              "name": "task_id"
+            }
+          },
+          "body": null,
+          "only_if_all_true": null
+        },
+        {
+          "id": "update_estimate_and_tags",
+          "method": "PATCH",
+          "path": "/api/tasks/:id",
+          "path_params": {
+            "id": {
+              "kind": "input",
+              "name": "task_id"
+            }
+          },
+          "body": {
+            "estimateMinutes": {
+              "kind": "input",
+              "name": "estimate_minutes"
+            },
+            "tags": {
+              "kind": "append_unique",
+              "source": {
+                "kind": "response_field",
+                "step": "get_task_tags",
+                "field": "tags"
+              },
+              "item": {
+                "kind": "input",
+                "name": "tag"
+              }
+            }
+          },
+          "only_if_all_true": null
+        }
+      ],
+      "title": "Установить оценку 2 часа и добавить тег ai, сохранив существующие теги",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "task_id": {
+            "type": "integer",
+            "description": "Числовой идентификатор задачи."
+          },
+          "estimate_minutes": {
+            "type": "integer",
+            "description": "Оценка задачи в целых минутах; в описанном сценарии — 120 минут."
+          },
+          "tag": {
+            "type": "string",
+            "description": "Добавляемый тег; в описанном сценарии — ai."
+          }
+        },
+        "required": [
+          "task_id",
+          "estimate_minutes",
+          "tag"
+        ],
+        "additionalProperties": false
+      },
+      "review_required": true,
+      "limitations": [
+        "API не предоставляет отдельной операции «добавить тег» или контроля версии; между GET и PATCH возможна конкурентная потеря изменений тегов."
+      ],
+      "evidence": [
+        {
+          "path": "server/index.js",
+          "start": 123,
+          "end": 125,
+          "excerpt": "app.get('/api/tasks/:id', async (req) => store.getTask(id(req)));\napp.post('/api/tasks', async (req, reply) => reply.code(201).send(store.createTask(req.body)));\napp.patch('/api/tasks/:id', async (req) => store.updateTask(id(req), req.body));"
+        },
+        {
+          "path": "server/db.js",
+          "start": 713,
+          "end": 730,
+          "excerpt": "export function updateTask(id, patch = {}) {\n  return tx(() => {\n    const task = getTask(id);\n    const sets = [];\n    const vals = [];\n    if (patch.title !== undefined) sets.push('title = ?'), vals.push(cleanText(patch.title, 'title', { max: 500, required: true }));\n    if (patch.description !== undefined) sets.push('description = ?'), vals.push(cleanText(patch.description, 'description'));\n    if (patch.note !== undefined) sets.push('note = ?'), vals.push(cleanText(patch.note, 'note'));\n    if (patch.priority !== undefined) {\n      if (!PRIORITIES.includes(patch.priority)) throw new AppError(400, `priority must be one of ${PRIORITIES.join(', ')}`);\n      sets.push('priority = ?'), vals.push(patch.priority);\n    }\n    if (patch.dueAt !== undefined) {\n      const [due, hasTime] = parseDue(patch.dueAt);\n      sets.push('due_at = ?', 'due_has_time = ?'), vals.push(due, hasTime);\n    }\n    if (patch.startAt !== undefined) sets.push('start_at = ?'), vals.push(parseStart(patch.startAt));\n    if (patch.estimateMinutes !== undefined) sets.push('estimate_minutes = ?'), vals.push(cleanEstimate(patch.estimateMinutes));"
+        },
+        {
+          "path": "server/db.js",
+          "start": 746,
+          "end": 755,
+          "excerpt": "    if (patch.tags !== undefined) {\n      setTags('task_tags', 'task_id', task.id, patch.tags);\n      if (!sets.length) sets.push('updated_at = ?'), vals.push(now());\n    }\n    if (sets.length) {\n      if (!sets.includes('updated_at = ?')) sets.push('updated_at = ?'), vals.push(now());\n      q(`UPDATE tasks SET ${sets.join(', ')} WHERE id = ?`).run(...vals, task.id);\n    }\n    if (patch.columnId !== undefined && patch.columnId !== task.columnId) moveTask(task.id, { columnId: patch.columnId });\n    return getTask(task.id);"
+        },
+        {
+          "path": "server/db.js",
+          "start": 1132,
+          "end": 1144,
+          "excerpt": "/** Replace the tags of one task or project. */\nfunction setTags(table, key, ownerId, raw) {\n  if (!Array.isArray(raw)) throw new AppError(400, 'tags must be a list of names');\n  const seen = new Set();\n  const names = [];\n  for (const r of raw) {\n    const n = tagName(r);\n    if (!seen.has(n.toLowerCase())) seen.add(n.toLowerCase()), names.push(n);\n  }\n  if (names.length > MAX_TAGS) throw new AppError(400, `At most ${MAX_TAGS} tags per item`);\n  q(`DELETE FROM ${table} WHERE ${key} = ?`).run(ownerId);\n  for (const tagId of ensureTags(names)) q(`INSERT INTO ${table} (${key}, tag_id) VALUES (?, ?)`).run(ownerId, tagId);\n  pruneTags();"
+        }
+      ]
+    },
+    {
+      "capability_id": "complete_task_if_subtasks_done",
+      "inputs": {
+        "task_id": {
+          "type": "integer",
+          "description": "Числовой идентификатор задачи."
+        }
+      },
+      "steps": [
+        {
+          "id": "get_task_subtasks",
+          "method": "GET",
+          "path": "/api/tasks/:id",
+          "path_params": {
+            "id": {
+              "kind": "input",
+              "name": "task_id"
+            }
+          },
+          "body": null,
+          "only_if_all_true": null
+        },
+        {
+          "id": "complete_task",
+          "method": "POST",
+          "path": "/api/tasks/:id/complete",
+          "path_params": {
+            "id": {
+              "kind": "input",
+              "name": "task_id"
+            }
+          },
+          "body": null,
+          "only_if_all_true": {
+            "source": {
+              "kind": "response_field",
+              "step": "get_task_subtasks",
+              "field": "subtasks"
+            },
+            "field": "done"
+          }
+        }
+      ],
+      "title": "Перенести задачу в Done только при отсутствии незавершённых подзадач",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "task_id": {
+            "type": "integer",
+            "description": "Числовой идентификатор задачи."
+          }
+        },
+        "required": [
+          "task_id"
+        ],
+        "additionalProperties": false
+      },
+      "review_required": true,
+      "limitations": [
+        "Нет атомарной условной операции: состояние подзадач может измениться между GET и POST. Дополнительное правило отсутствует в доменной операции завершения и должно обеспечиваться клиентом."
+      ],
+      "evidence": [
+        {
+          "path": "server/db.js",
+          "start": 360,
+          "end": 387,
+          "excerpt": "function mapSubtask(r) {\n  return { id: r.id, taskId: r.task_id, title: r.title, done: !!r.done, position: r.position };\n}\n\nfunction mapTask(r, subtasks = [], tags = []) {\n  return (\n    r && {\n      id: r.id,\n      columnId: r.column_id,\n      title: r.title,\n      description: r.description,\n      note: r.note,\n      priority: r.priority,\n      startAt: r.start_at ?? null,\n      estimateMinutes: r.estimate_minutes ?? null,\n      repeat: r.repeat ?? null,\n      dueAt: r.due_at,\n      dueHasTime: !!r.due_has_time,\n      timeSpent: r.time_spent,\n      timerStartedAt: r.timer_started_at,\n      position: r.position,\n      archived: !!r.archived,\n      archivedAt: r.archived_at,\n      completedAt: r.completed_at,\n      createdAt: r.created_at,\n      updatedAt: r.updated_at,\n      subtasks,\n      tags,"
+        },
+        {
+          "path": "server/index.js",
+          "start": 123,
+          "end": 131,
+          "excerpt": "app.get('/api/tasks/:id', async (req) => store.getTask(id(req)));\napp.post('/api/tasks', async (req, reply) => reply.code(201).send(store.createTask(req.body)));\napp.patch('/api/tasks/:id', async (req) => store.updateTask(id(req), req.body));\napp.delete('/api/tasks/:id', async (req) => store.deleteTask(id(req)));\napp.post('/api/tasks/:id/move', async (req) => store.moveTask(id(req), req.body));\napp.post('/api/tasks/:id/complete', async (req) => store.completeTask(id(req)));\napp.post('/api/tasks/:id/timer/start', async (req) => store.startTimer(id(req)));\napp.post('/api/tasks/:id/timer/stop', async (req) => store.stopTimer(id(req)));\napp.post('/api/tasks/:id/subtasks', async (req, reply) => reply.code(201).send(store.addSubtask(id(req), req.body?.title)));"
+        },
+        {
+          "path": "server/db.js",
+          "start": 793,
+          "end": 805,
+          "excerpt": "    const changedColumn = col.id !== task.columnId;\n    const completedAt = col.isDone ? (changedColumn || !task.completedAt ? now() : task.completedAt) : null;\n    let timer = '';\n    // stop a running timer when the task lands in a done column\n    if (col.isDone && task.timerStartedAt) {\n      const extra = Math.round((Date.now() - Date.parse(task.timerStartedAt)) / 1000);\n      timer = `, timer_started_at = NULL, time_spent = time_spent + ${Math.max(0, extra)}`;\n    }\n    q(`UPDATE tasks SET column_id = ?, position = ?, completed_at = ?, updated_at = ?${timer} WHERE id = ?`).run(col.id, pos, completedAt, now(), task.id);\n    const wasDone = getColumn(task.columnId).isDone;\n    if (col.isDone && !wasDone && task.repeat) repeatTask(task, col.projectId);\n    if (!col.isDone && wasDone) unrepeatTask(task.id);\n    return getTask(task.id);"
+        },
+        {
+          "path": "server/db.js",
+          "start": 839,
+          "end": 845,
+          "excerpt": "/** Move to the first done-flagged column. */\nexport function completeTask(id) {\n  const { projectId } = getColumn(getTask(id).columnId);\n  const done = q('SELECT id FROM columns WHERE project_id = ? AND is_done = 1 ORDER BY hidden, position LIMIT 1').get(projectId);\n  if (!done) throw new AppError(400, 'No column is marked as \"done\". Mark one via its column menu.');\n  return moveTask(id, { columnId: done.id, index: 0 });\n}"
+        }
+      ]
+    }
+  ]
+}

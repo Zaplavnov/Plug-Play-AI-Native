@@ -1,0 +1,46 @@
+{
+  "result": "passed",
+  "commit": "9d593df33e2b5baba0b274cc3b0913ed6634df24",
+  "package_sha256": "5698d04f05a8addd3de08346ad44f3331f9c83a01d79bc5af712a84919470f00",
+  "checks": {
+    "show_project_board": [
+      {
+        "step": "get_project_board",
+        "method": "GET",
+        "path": "/api/projects/1/board"
+      }
+    ],
+    "set_estimate_and_add_tag": [
+      {
+        "step": "get_task_tags",
+        "method": "GET",
+        "path": "/api/tasks/4"
+      },
+      {
+        "step": "update_estimate_and_tags",
+        "method": "PATCH",
+        "path": "/api/tasks/4"
+      }
+    ],
+    "repeat_preserves_existing_tags": true,
+    "completion_blocked_with_open_subtask": [
+      {
+        "step": "get_task_subtasks",
+        "method": "GET",
+        "path": "/api/tasks/4"
+      }
+    ],
+    "completion_succeeded_after_closing_subtask": [
+      {
+        "step": "get_task_subtasks",
+        "method": "GET",
+        "path": "/api/tasks/4"
+      },
+      {
+        "step": "complete_task",
+        "method": "POST",
+        "path": "/api/tasks/4/complete"
+      }
+    ]
+  }
+}

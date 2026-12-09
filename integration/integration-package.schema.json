@@ -1,0 +1,425 @@
+{
+  "$defs": {
+    "AllTrue": {
+      "additionalProperties": false,
+      "properties": {
+        "source": {
+          "$ref": "#/$defs/ResponseField"
+        },
+        "field": {
+          "pattern": "^[a-zA-Z][a-zA-Z0-9_]*$",
+          "title": "Field",
+          "type": "string"
+        }
+      },
+      "required": [
+        "source",
+        "field"
+      ],
+      "title": "AllTrue",
+      "type": "object"
+    },
+    "AppendUnique": {
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "const": "append_unique",
+          "title": "Kind",
+          "type": "string"
+        },
+        "source": {
+          "$ref": "#/$defs/ResponseField"
+        },
+        "item": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/InputValue"
+            },
+            {
+              "$ref": "#/$defs/Constant"
+            }
+          ],
+          "title": "Item"
+        }
+      },
+      "required": [
+        "kind",
+        "source",
+        "item"
+      ],
+      "title": "AppendUnique",
+      "type": "object"
+    },
+    "Citation": {
+      "additionalProperties": false,
+      "properties": {
+        "path": {
+          "minLength": 1,
+          "title": "Path",
+          "type": "string"
+        },
+        "start": {
+          "minimum": 1,
+          "title": "Start",
+          "type": "integer"
+        },
+        "end": {
+          "minimum": 1,
+          "title": "End",
+          "type": "integer"
+        },
+        "excerpt": {
+          "minLength": 1,
+          "title": "Excerpt",
+          "type": "string"
+        }
+      },
+      "required": [
+        "path",
+        "start",
+        "end",
+        "excerpt"
+      ],
+      "title": "Citation",
+      "type": "object"
+    },
+    "Constant": {
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "const": "constant",
+          "title": "Kind",
+          "type": "string"
+        },
+        "value": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "integer"
+            },
+            {
+              "type": "boolean"
+            },
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
+          ],
+          "title": "Value"
+        }
+      },
+      "required": [
+        "kind",
+        "value"
+      ],
+      "title": "Constant",
+      "type": "object"
+    },
+    "Input": {
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "enum": [
+            "integer",
+            "string",
+            "boolean"
+          ],
+          "title": "Type",
+          "type": "string"
+        },
+        "description": {
+          "minLength": 1,
+          "title": "Description",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "description"
+      ],
+      "title": "Input",
+      "type": "object"
+    },
+    "InputValue": {
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "const": "input",
+          "title": "Kind",
+          "type": "string"
+        },
+        "name": {
+          "pattern": "^[a-zA-Z][a-zA-Z0-9_]*$",
+          "title": "Name",
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "name"
+      ],
+      "title": "InputValue",
+      "type": "object"
+    },
+    "PublishedOperation": {
+      "additionalProperties": false,
+      "properties": {
+        "capability_id": {
+          "pattern": "^[a-zA-Z][a-zA-Z0-9_]*$",
+          "title": "Capability Id",
+          "type": "string"
+        },
+        "inputs": {
+          "patternProperties": {
+            "^[a-zA-Z][a-zA-Z0-9_]*$": {
+              "$ref": "#/$defs/Input"
+            }
+          },
+          "title": "Inputs",
+          "type": "object"
+        },
+        "steps": {
+          "items": {
+            "$ref": "#/$defs/Step"
+          },
+          "maxItems": 6,
+          "minItems": 1,
+          "title": "Steps",
+          "type": "array"
+        },
+        "title": {
+          "title": "Title",
+          "type": "string"
+        },
+        "inputSchema": {
+          "additionalProperties": true,
+          "title": "Inputschema",
+          "type": "object"
+        },
+        "review_required": {
+          "const": true,
+          "title": "Review Required",
+          "type": "boolean"
+        },
+        "limitations": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Limitations",
+          "type": "array"
+        },
+        "evidence": {
+          "items": {
+            "$ref": "#/$defs/Citation"
+          },
+          "minItems": 1,
+          "title": "Evidence",
+          "type": "array"
+        }
+      },
+      "required": [
+        "capability_id",
+        "inputs",
+        "steps",
+        "title",
+        "inputSchema",
+        "review_required",
+        "limitations",
+        "evidence"
+      ],
+      "title": "PublishedOperation",
+      "type": "object"
+    },
+    "ResponseField": {
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "const": "response_field",
+          "title": "Kind",
+          "type": "string"
+        },
+        "step": {
+          "pattern": "^[a-zA-Z][a-zA-Z0-9_]*$",
+          "title": "Step",
+          "type": "string"
+        },
+        "field": {
+          "pattern": "^[a-zA-Z][a-zA-Z0-9_]*$",
+          "title": "Field",
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "step",
+        "field"
+      ],
+      "title": "ResponseField",
+      "type": "object"
+    },
+    "Source": {
+      "additionalProperties": false,
+      "properties": {
+        "commit": {
+          "pattern": "^(?:[0-9a-f]{40}|[0-9a-f]{64})$",
+          "title": "Commit",
+          "type": "string"
+        },
+        "catalog_sha256": {
+          "pattern": "^[0-9a-f]{64}$",
+          "title": "Catalog Sha256",
+          "type": "string"
+        }
+      },
+      "required": [
+        "commit",
+        "catalog_sha256"
+      ],
+      "title": "Source",
+      "type": "object"
+    },
+    "Step": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "pattern": "^[a-zA-Z][a-zA-Z0-9_]*$",
+          "title": "Id",
+          "type": "string"
+        },
+        "method": {
+          "enum": [
+            "GET",
+            "POST",
+            "PUT",
+            "PATCH",
+            "DELETE"
+          ],
+          "title": "Method",
+          "type": "string"
+        },
+        "path": {
+          "pattern": "^/(?:[A-Za-z0-9_-]+|:[A-Za-z][A-Za-z0-9_]*)(?:/(?:[A-Za-z0-9_-]+|:[A-Za-z][A-Za-z0-9_]*))*$",
+          "title": "Path",
+          "type": "string"
+        },
+        "path_params": {
+          "patternProperties": {
+            "^[a-zA-Z][a-zA-Z0-9_]*$": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/InputValue"
+                },
+                {
+                  "$ref": "#/$defs/Constant"
+                }
+              ]
+            }
+          },
+          "title": "Path Params",
+          "type": "object"
+        },
+        "body": {
+          "anyOf": [
+            {
+              "patternProperties": {
+                "^[a-zA-Z][a-zA-Z0-9_]*$": {
+                  "discriminator": {
+                    "mapping": {
+                      "append_unique": "#/$defs/AppendUnique",
+                      "constant": "#/$defs/Constant",
+                      "input": "#/$defs/InputValue",
+                      "response_field": "#/$defs/ResponseField"
+                    },
+                    "propertyName": "kind"
+                  },
+                  "oneOf": [
+                    {
+                      "$ref": "#/$defs/InputValue"
+                    },
+                    {
+                      "$ref": "#/$defs/Constant"
+                    },
+                    {
+                      "$ref": "#/$defs/ResponseField"
+                    },
+                    {
+                      "$ref": "#/$defs/AppendUnique"
+                    }
+                  ]
+                }
+              },
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Body"
+        },
+        "only_if_all_true": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AllTrue"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "method",
+        "path",
+        "path_params",
+        "body",
+        "only_if_all_true"
+      ],
+      "title": "Step",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": {
+      "const": 1,
+      "title": "Schema Version",
+      "type": "integer"
+    },
+    "kind": {
+      "const": "integration_package",
+      "title": "Kind",
+      "type": "string"
+    },
+    "source": {
+      "$ref": "#/$defs/Source"
+    },
+    "compiler_model": {
+      "title": "Compiler Model",
+      "type": "string"
+    },
+    "operations": {
+      "items": {
+        "$ref": "#/$defs/PublishedOperation"
+      },
+      "maxItems": 24,
+      "minItems": 1,
+      "title": "Operations",
+      "type": "array"
+    }
+  },
+  "required": [
+    "schema_version",
+    "kind",
+    "source",
+    "compiler_model",
+    "operations"
+  ],
+  "title": "Package",
+  "type": "object",
+  "$schema": "https://json-schema.org/draft/2020-12/schema"
+}
