@@ -1,0 +1,88 @@
+import json
+
+import httpx
+import pytest
+
+from pnp_runtime.executor import OperationError, run_operation
+
+
+class FakeApp:
+    """In-memory stand-in for the Task Tracker endpoints used by the fixture package."""
+
+    def __init__(self, task):
+        self.task = task
+        self.requests = []
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content) if request.content else None
+        self.requests.append((request.method, request.url.path, body))
+        if request.url.path == "/api/tasks/7":
+            if request.method == "PATCH":
+                self.task.update(body)
+            return httpx.Response(200, json=self.task)
+        if request.url.path == "/api/tasks/7/complete" and request.method == "POST":
+            self.task["completedAt"] = "now"
+            return httpx.Response(200, json=self.task)
+        return httpx.Response(404, json={"error": "not found"})
+
+
+def client_for(app, **options):
+    return httpx.Client(base_url="http://app.test", transport=httpx.MockTransport(app), **options)
+
+
+def test_read_then_update_keeps_existing_tags(operations):
+    app = FakeApp({"id": 7, "tags": ["old"], "subtasks": []})
+    operation = operations["set_two_hour_estimate_and_add_ai_tag"]
+    inputs = {"task_id": 7, "estimate_minutes": 120, "tag": "ai"}
+    with client_for(app) as client:
+        outcome = run_operation(operation, inputs, client)
+        run_operation(operation, inputs, client)
+    assert outcome["status"] == "completed"
+    assert [step["method"] for step in outcome["trace"]] == ["GET", "PATCH"]
+    assert app.task["estimateMinutes"] == 120
+    assert app.task["tags"] == ["old", "ai"]
+
+
+def test_guard_blocks_write(operations):
+    app = FakeApp({"id": 7, "tags": [], "subtasks": [{"done": True}, {"done": False}]})
+    with client_for(app) as client:
+        outcome = run_operation(operations["complete_task_if_subtasks_done"], {"task_id": 7}, client)
+    assert outcome["status"] == "blocked_by_condition"
+    assert [method for method, _, _ in app.requests] == ["GET"]
+
+
+def test_guard_passes(operations):
+    app = FakeApp({"id": 7, "tags": [], "subtasks": [{"done": True}]})
+    with client_for(app) as client:
+        outcome = run_operation(operations["complete_task_if_subtasks_done"], {"task_id": 7}, client)
+    assert outcome["status"] == "completed"
+    assert app.task["completedAt"] == "now"
+
+
+def test_http_error_is_reported(operations):
+    app = FakeApp({})
+    with client_for(app) as client:
+        outcome = run_operation(operations["show_project_board"], {"project_id": 1}, client)
+    assert outcome["status"] == "http_error"
+    assert outcome["http_status"] == 404
+
+
+def test_credentials_are_forwarded(operations):
+    app = FakeApp({"id": 7, "tags": [], "subtasks": []})
+    seen = {}
+
+    def handler(request):
+        seen.update(request.headers)
+        return app(request)
+
+    with client_for(handler, headers={"Cookie": "session=abc"}) as client:
+        run_operation(operations["complete_task_if_subtasks_done"], {"task_id": 7}, client)
+    assert seen["cookie"] == "session=abc"
+
+
+@pytest.mark.parametrize("inputs", [{}, {"task_id": "7"}, {"task_id": True}, {"task_id": 7, "extra": 1}])
+def test_invalid_inputs_send_nothing(operations, inputs):
+    app = FakeApp({})
+    with client_for(app) as client, pytest.raises(OperationError):
+        run_operation(operations["complete_task_if_subtasks_done"], inputs, client)
+    assert app.requests == []
