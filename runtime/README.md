@@ -6,7 +6,7 @@
 
 | Модуль | Назначение |
 |---|---|
-| `pnp_runtime/package.py` | Контракт пакета (`schema_version: 1`), повторяет `integration/manifest.py` workflow интеграции |
+| `pnp_runtime/package.py` | Контракт пакета (`schema_version: 1`), повторяет [`integration/manifest.py`](../integration/manifest.py) workflow интеграции |
 | `pnp_runtime/executor.py` | Исполнитель: подставляет входы, поля предыдущих ответов, проверяет условия, шлёт HTTP-запросы |
 | `pnp_runtime/tools.py` | Делает из операций инструменты: имя — `capability_id`, параметры — `inputSchema` |
 | `pnp_runtime/agent.py` | Агентный цикл (LangChain `create_agent` на LangGraph) с подтверждениями через interrupt |
@@ -31,19 +31,19 @@ uv run pytest
 Консольный чат с запущенным приложением. Модель подключается через OpenAI-совместимый API: задайте `OPENAI_API_KEY`, при необходимости `OPENAI_BASE_URL`.
 
 ```bash
-uv run pnp-chat tests/fixtures/tasktracker-integration.json \
+uv run pnp-chat ../integration/tasktracker-integration.json \
   --base-url http://127.0.0.1:1717 --model YOUR_MODEL \
   --app-name "Task Tracker" --app-description "Локальная доска задач с проектами, колонками и тегами."
 ```
 
-Подойдёт любой OpenAI-совместимый сервер с поддержкой вызова функций, например локальный [ChatMock](https://github.com/RayBytes/ChatMock): `OPENAI_BASE_URL=http://127.0.0.1:8000/v1`, `OPENAI_API_KEY` — любая непустая строка. Движок обращается к Chat Completions API.
+Подойдёт любой OpenAI-совместимый сервер с поддержкой вызова функций, например локальный [ChatMock](https://github.com/RayBytes/ChatMock), см. [ниже](#модель-через-chatmock). Движок обращается к Chat Completions API.
 
 Вызовы инструментов и их ответы печатаются в stderr. Перед изменяющей операцией чат спрашивает подтверждение.
 
 ## HTTP API
 
 ```bash
-PNP_PACKAGE=tests/fixtures/tasktracker-integration.json \
+PNP_PACKAGE=../integration/tasktracker-integration.json \
 PNP_APP_BASE_URL=http://127.0.0.1:1717 OPENAI_MODEL=YOUR_MODEL \
 PNP_APP_NAME="Task Tracker" uv run pnp-serve
 ```
@@ -58,4 +58,15 @@ PNP_APP_NAME="Task Tracker" uv run pnp-serve
 
 Чат-виджет для приложения — [React SDK](../sdk/README.md).
 
-Пример пакета в `tests/fixtures` получен workflow интеграции на Task Tracker и содержит фрагменты его кода, которые распространяются по [лицензии MIT](tests/fixtures/TASKTRACKER-LICENSE).
+Тесты и примеры используют пакет [`integration/tasktracker-integration.json`](../integration/tasktracker-integration.json), полученный workflow интеграции на Task Tracker.
+
+## Модель через ChatMock
+
+ChatMock даёт OpenAI-совместимый API поверх личной подписки ChatGPT. В `compose.yaml` он описан как сервис на `127.0.0.1:8000`. Каждый входит под своей учётной записью, данные входа хранятся в локальном томе Docker и в репозиторий не попадают.
+
+```bash
+docker compose up -d --build chatmock
+docker compose exec chatmock chatmock login --headless   # один раз
+```
+
+Переменные для движка: `OPENAI_BASE_URL=http://127.0.0.1:8000/v1`, `OPENAI_API_KEY=chatmock` (любая непустая строка), `OPENAI_MODEL` — одна из моделей `curl http://127.0.0.1:8000/v1/models`.

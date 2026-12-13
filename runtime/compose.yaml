@@ -1,0 +1,28 @@
+# Optional local model backend for development: ChatMock serves an
+# OpenAI-compatible API on top of a personal ChatGPT subscription.
+# Log in once: docker compose exec chatmock chatmock login --headless
+services:
+  chatmock:
+    build:
+      # Fork of RayBytes/ChatMock that this setup is tested with.
+      context: https://github.com/The-Gleb/ChatMock.git#main
+      dockerfile_inline: |
+        FROM python:3.12-slim-trixie
+        WORKDIR /app
+        COPY pyproject.toml README.md /app/
+        COPY chatmock /app/chatmock
+        RUN pip install --no-cache-dir . && useradd -m -u 10001 chatmock && mkdir -p /auth && chown chatmock:chatmock /auth
+        USER chatmock
+        ENV CHATGPT_LOCAL_HOME=/auth PYTHONUNBUFFERED=1
+        CMD ["chatmock","serve","--host","0.0.0.0","--reasoning-effort","low","--reasoning-compat","legacy"]
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8000:8000"
+    volumes:
+      - chatmock_auth:/auth
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: ["ALL"]
+    mem_limit: 512m
+
+volumes:
+  chatmock_auth:

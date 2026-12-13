@@ -4,7 +4,8 @@ import pytest
 
 from pnp_runtime.package import load_package
 
-FIXTURE = Path(__file__).parent / "fixtures" / "tasktracker-integration.json"
+# Example package produced by the integration workflow for Task Tracker.
+FIXTURE = Path(__file__).parents[2] / "integration" / "tasktracker-integration.json"
 
 
 @pytest.fixture
