@@ -10,6 +10,7 @@
 | `pnp_runtime/executor.py` | Исполнитель: подставляет входы, поля предыдущих ответов, проверяет условия, шлёт HTTP-запросы |
 | `pnp_runtime/tools.py` | Делает из операций инструменты: имя — `capability_id`, параметры — `inputSchema` |
 | `pnp_runtime/agent.py` | Агентный цикл (LangChain `create_agent` на LangGraph) с подтверждениями через interrupt |
+| `pnp_runtime/server.py` | HTTP API: эндпоинт `POST /agent` с потоком событий [AG-UI](https://docs.ag-ui.com) |
 | `pnp_runtime/cli.py` | Консольный чат для проверки |
 
 Учётные данные пользователя движок не хранит. Они приходят вместе с `httpx.Client`, через который исполнитель обращается к API приложения (заголовки `Cookie` и `Authorization` входящего запроса).
@@ -37,8 +38,24 @@ uv run pnp-chat tests/fixtures/tasktracker-integration.json \
 
 Вызовы инструментов и их ответы печатаются в stderr. Перед изменяющей операцией чат спрашивает подтверждение.
 
+## HTTP API
+
+```bash
+PNP_PACKAGE=tests/fixtures/tasktracker-integration.json \
+PNP_APP_BASE_URL=http://127.0.0.1:1717 OPENAI_MODEL=YOUR_MODEL \
+PNP_APP_NAME="Task Tracker" uv run pnp-serve
+```
+
+Сервер слушает `127.0.0.1:8717` (`PNP_HOST`, `PNP_PORT`). `POST /agent` принимает `RunAgentInput` протокола AG-UI и отвечает потоком событий (SSE). `GET /health` показывает список инструментов.
+
+Приложение проксирует на этот сервер путь своего домена, например `/ai/`. Тогда браузер сам присылает куки пользователя, а движок пересылает `Cookie` и `Authorization` в API приложения. Прокси не должен буферизовать ответ (для nginx — `proxy_buffering off`).
+
+Когда операция требует подтверждения, запуск завершается событием `RUN_FINISHED` с `outcome.type = "interrupt"`. Клиент продолжает его новым запросом с полем `resume`: `payload` равен `{"decisions": [{"type": "approve"}]}` или `{"type": "reject"}`.
+
+Ограничения прототипа: диалоги хранятся в памяти процесса, а доступ к диалогу определяется только знанием `threadId`.
+
 ## Что дальше
 
-HTTP API с событиями AG-UI, React SDK с чат-виджетом и патч подключения к приложению.
+React SDK с чат-виджетом и патч подключения к приложению.
 
 Пример пакета в `tests/fixtures` получен workflow интеграции на Task Tracker и содержит фрагменты его кода, которые распространяются по [лицензии MIT](tests/fixtures/TASKTRACKER-LICENSE).
