@@ -1,0 +1,179 @@
+import { HttpAgent } from "@ag-ui/client";
+import {
+  AssistantRuntimeProvider,
+  ComposerPrimitive,
+  ErrorPrimitive,
+  MessagePrimitive,
+  ThreadPrimitive,
+} from "@assistant-ui/react";
+import {
+  useAgUiInterrupts,
+  useAgUiRuntime,
+  useAgUiSubmitInterruptResponses,
+} from "@assistant-ui/react-ag-ui";
+import type { AgUiInterrupt } from "@assistant-ui/react-ag-ui";
+import { useEffect, useMemo, useState } from "react";
+import styles from "./styles.css?inline";
+
+export type AssistantWidgetProps = {
+  /** URL of the runtime agent endpoint, proxied by the application. */
+  endpoint?: string;
+  /** Extra request headers, for applications that authorize with a token. */
+  headers?: Record<string, string>;
+  title?: string;
+  placeholder?: string;
+  greeting?: string;
+  defaultOpen?: boolean;
+};
+
+type ActionRequest = { name: string; args: Record<string, unknown>; description?: string };
+
+/** Actions awaiting consent, as the runtime's human-in-the-loop step reports them. */
+function actionRequests(interrupt: AgUiInterrupt): ActionRequest[] {
+  const langgraph = interrupt.metadata?.langgraph as { raw?: { action_requests?: ActionRequest[] } } | undefined;
+  return langgraph?.raw?.action_requests ?? [];
+}
+
+function useStyles() {
+  useEffect(() => {
+    const id = "pnp-ai-react-styles";
+    if (document.getElementById(id)) return;
+    const element = document.createElement("style");
+    element.id = id;
+    element.textContent = styles;
+    document.head.appendChild(element);
+  }, []);
+}
+
+function TextPart({ text }: { text: string }) {
+  return text ? <div className="pnp-text">{text}</div> : null;
+}
+
+function ToolPart({ toolName, result }: { toolName: string; result?: unknown }) {
+  return <div className="pnp-tool">{result === undefined ? "⏳" : "✓"} {toolName}</div>;
+}
+
+function UserMessage() {
+  return (
+    <MessagePrimitive.Root className="pnp-message pnp-user">
+      <MessagePrimitive.Parts />
+    </MessagePrimitive.Root>
+  );
+}
+
+function AssistantMessage() {
+  return (
+    <MessagePrimitive.Root className="pnp-message pnp-assistant">
+      <MessagePrimitive.Parts components={{ Text: TextPart, tools: { Fallback: ToolPart } }} />
+      <MessagePrimitive.Error>
+        <ErrorPrimitive.Root className="pnp-error">
+          <ErrorPrimitive.Message />
+        </ErrorPrimitive.Root>
+      </MessagePrimitive.Error>
+    </MessagePrimitive.Root>
+  );
+}
+
+function Confirmations() {
+  const interrupts = useAgUiInterrupts();
+  const submit = useAgUiSubmitInterruptResponses();
+  const [busy, setBusy] = useState(false);
+  if (interrupts.length === 0) return null;
+
+  const answer = async (type: "approve" | "reject") => {
+    setBusy(true);
+    try {
+      await submit(
+        interrupts.map((interrupt) => ({
+          interruptId: interrupt.id,
+          status: "resolved" as const,
+          payload: { decisions: actionRequests(interrupt).map(() => ({ type })) },
+        })),
+      );
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="pnp-confirm" role="alertdialog" aria-label="Подтверждение действия">
+      {interrupts.flatMap(actionRequests).map((request, index) => (
+        <div key={index}>
+          <div className="pnp-confirm-title">{request.description ?? request.name}</div>
+          <ul className="pnp-confirm-args">
+            {Object.entries(request.args).map(([name, value]) => (
+              <li key={name}>{name}: {String(value)}</li>
+            ))}
+          </ul>
+        </div>
+      ))}
+      <div className="pnp-confirm-actions">
+        <button className="pnp-button pnp-button-primary" disabled={busy} onClick={() => answer("approve")}>
+          Подтвердить
+        </button>
+        <button className="pnp-button" disabled={busy} onClick={() => answer("reject")}>
+          Отменить
+        </button>
+      </div>
+    </div>
+  );
+}
+
+function Thread({ placeholder, greeting }: { placeholder: string; greeting: string }) {
+  return (
+    <ThreadPrimitive.Root className="pnp-thread">
+      <ThreadPrimitive.Viewport className="pnp-viewport">
+        <ThreadPrimitive.Empty>
+          <div className="pnp-empty">{greeting}</div>
+        </ThreadPrimitive.Empty>
+        <ThreadPrimitive.Messages components={{ UserMessage, AssistantMessage }} />
+        <Confirmations />
+      </ThreadPrimitive.Viewport>
+      <ComposerPrimitive.Root className="pnp-composer">
+        <ComposerPrimitive.Input className="pnp-input" rows={1} placeholder={placeholder} />
+        <ThreadPrimitive.If running={false}>
+          <ComposerPrimitive.Send className="pnp-button pnp-button-primary">➤</ComposerPrimitive.Send>
+        </ThreadPrimitive.If>
+        <ThreadPrimitive.If running>
+          <ComposerPrimitive.Cancel className="pnp-button">■</ComposerPrimitive.Cancel>
+        </ThreadPrimitive.If>
+      </ComposerPrimitive.Root>
+    </ThreadPrimitive.Root>
+  );
+}
+
+/** Floating chat with the application's AI assistant. */
+export function AssistantWidget({
+  endpoint = "/ai/agent",
+  headers,
+  title = "Ассистент",
+  placeholder = "Напишите сообщение…",
+  greeting = "Чем помочь?",
+  defaultOpen = false,
+}: AssistantWidgetProps) {
+  useStyles();
+  const [open, setOpen] = useState(defaultOpen);
+  const headersKey = JSON.stringify(headers ?? {});
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const agent = useMemo(() => new HttpAgent({ url: endpoint, headers }), [endpoint, headersKey]);
+  const runtime = useAgUiRuntime({ agent, joinAdjacentAssistantMessages: true });
+
+  return (
+    <AssistantRuntimeProvider runtime={runtime}>
+      <div className="pnp-root">
+        {open && (
+          <section className="pnp-panel" aria-label={title}>
+            <header className="pnp-header">
+              <span>{title}</span>
+              <button className="pnp-close" aria-label="Закрыть" onClick={() => setOpen(false)}>×</button>
+            </header>
+            <Thread placeholder={placeholder} greeting={greeting} />
+          </section>
+        )}
+        <button className="pnp-launcher" aria-label={title} aria-expanded={open} onClick={() => setOpen(!open)}>
+          💬
+        </button>
+      </div>
+    </AssistantRuntimeProvider>
+  );
+}

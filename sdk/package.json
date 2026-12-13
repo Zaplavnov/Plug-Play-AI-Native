@@ -1,0 +1,39 @@
+{
+  "name": "pnp-ai-react",
+  "version": "0.1.0",
+  "description": "Chat widget that connects a React application to the Plug and Play AI Native runtime",
+  "license": "MIT",
+  "type": "module",
+  "main": "./dist/index.js",
+  "module": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "files": ["dist"],
+  "sideEffects": false,
+  "scripts": {
+    "build": "tsc --noEmit && vite build && tsc -p tsconfig.types.json",
+    "typecheck": "tsc --noEmit"
+  },
+  "peerDependencies": {
+    "react": "^18 || ^19",
+    "react-dom": "^18 || ^19"
+  },
+  "devDependencies": {
+    "@ag-ui/client": "^1.0.5",
+    "@assistant-ui/react": "^0.15.40",
+    "@assistant-ui/react-ag-ui": "^0.1.15",
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
+    "@vitejs/plugin-react": "^6.1.1",
+    "react": "^19.3.0",
+    "react-dom": "^19.3.0",
+    "typescript": "^5.9.0",
+    "vite": "^8.3.2",
+    "zod": "^4.0.0"
+  }
+}
