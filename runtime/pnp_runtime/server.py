@@ -34,7 +34,7 @@ class Settings:
 
     @classmethod
     def from_env(cls) -> "Settings":
-        from langchain_openai import ChatOpenAI
+        from .model import make_model
 
         missing = [name for name in ("PNP_PACKAGE", "PNP_APP_BASE_URL", "OPENAI_MODEL") if not os.environ.get(name)]
         if missing:
@@ -42,7 +42,7 @@ class Settings:
         return cls(
             package=load_package(os.environ["PNP_PACKAGE"]),
             app_base_url=os.environ["PNP_APP_BASE_URL"],
-            model=ChatOpenAI(model=os.environ["OPENAI_MODEL"]),
+            model=make_model(os.environ["OPENAI_MODEL"]),
             app_name=os.environ.get("PNP_APP_NAME", "приложение"),
             app_description=os.environ.get("PNP_APP_DESCRIPTION", ""),
         )

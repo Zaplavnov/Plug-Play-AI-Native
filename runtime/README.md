@@ -36,7 +36,7 @@ uv run pnp-chat tests/fixtures/tasktracker-integration.json \
   --app-name "Task Tracker" --app-description "Локальная доска задач с проектами, колонками и тегами."
 ```
 
-Подойдёт любой OpenAI-совместимый сервер с поддержкой вызова функций, например локальный [ChatMock](https://github.com/RayBytes/ChatMock): `OPENAI_BASE_URL=http://127.0.0.1:8000/v1`, `OPENAI_API_KEY` — любая непустая строка.
+Подойдёт любой OpenAI-совместимый сервер с поддержкой вызова функций, например локальный [ChatMock](https://github.com/RayBytes/ChatMock): `OPENAI_BASE_URL=http://127.0.0.1:8000/v1`, `OPENAI_API_KEY` — любая непустая строка. Движок обращается к Chat Completions API.
 
 Вызовы инструментов и их ответы печатаются в stderr. Перед изменяющей операцией чат спрашивает подтверждение.
 

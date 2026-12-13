@@ -50,13 +50,13 @@ def main() -> int:
     if not args.model:
         parser.error("Specify --model or set OPENAI_MODEL.")
 
-    from langchain_openai import ChatOpenAI
+    from .model import make_model
 
     package = load_package(args.package)
     config = {"configurable": {"thread_id": str(uuid.uuid4())}}
     with httpx.Client(base_url=args.base_url, timeout=30) as client:
         agent = build_agent(
-            package, client, ChatOpenAI(model=args.model),
+            package, client, make_model(args.model),
             app_name=args.app_name, app_description=args.app_description,
         )
         print(f"Инструменты: {', '.join(op.capability_id for op in package.operations)}")
