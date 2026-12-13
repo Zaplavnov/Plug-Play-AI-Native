@@ -54,8 +54,6 @@ PNP_APP_NAME="Task Tracker" uv run pnp-serve
 
 Ограничения прототипа: диалоги хранятся в памяти процесса, а доступ к диалогу определяется только знанием `threadId`.
 
-## Что дальше
-
-React SDK с чат-виджетом и патч подключения к приложению.
+Чат-виджет для приложения — [React SDK](../sdk/README.md).
 
 Пример пакета в `tests/fixtures` получен workflow интеграции на Task Tracker и содержит фрагменты его кода, которые распространяются по [лицензии MIT](tests/fixtures/TASKTRACKER-LICENSE).
