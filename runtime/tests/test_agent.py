@@ -64,3 +64,16 @@ def test_rejected_write_sends_nothing(package):
         state = agent.invoke(Command(resume={"decisions": [{"type": "reject"}]}), CONFIG)
     assert app.requests == []
     assert state["messages"][-1].content == "отменено"
+
+
+def test_runaway_loop_is_stopped(package):
+    app = FakeApp({"id": 7})
+    loop = [
+        AIMessage(content="", tool_calls=[{"name": "show_project_board", "args": {"project_id": 1}, "id": f"call_{n}"}])
+        for n in range(10)
+    ]
+    with client_for(app) as client:
+        agent = build_agent(package, client, ScriptedModel(responses=loop), max_model_calls=3)
+        state = agent.invoke({"messages": [("user", "покажи доску")]}, CONFIG)
+    assert len(app.requests) == 3
+    assert state["messages"][-1].type == "ai" and not state["messages"][-1].tool_calls

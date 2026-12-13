@@ -23,9 +23,9 @@ def _make_tool(operation: Operation, client: httpx.Client) -> BaseTool:
         try:
             outcome = run_operation(operation, inputs, client)
         except OperationError as error:
-            outcome = {"status": "invalid_request", "error": str(error)}
+            outcome = {"status": "rejected", "error": "INVALID_ARGUMENT", "message": str(error)}
         except httpx.HTTPError as error:
-            outcome = {"status": "network_error", "error": str(error)}
+            outcome = {"status": "network_error", "error": "TEMPORARY_FAILURE", "message": str(error)}
         outcome.pop("trace", None)
         text = json.dumps(outcome, ensure_ascii=False)
         if len(text) > MAX_RESULT_CHARS:

@@ -18,6 +18,24 @@ _SEGMENT = re.compile(r"[A-Za-z0-9_-]+")
 _PLACEHOLDER = re.compile(r":([A-Za-z][A-Za-z0-9_]*)")
 
 
+# Sent with every request to the application, so its logs can tell the
+# assistant's actions from the user's own.
+AGENT_HEADERS = {"X-PNP-Agent": "assistant"}
+
+
+def error_code(http_status: int) -> str:
+    """Stable error type the model can act on, whatever the application returns."""
+    if http_status in (401, 403):
+        return "FORBIDDEN"
+    if http_status == 404:
+        return "NOT_FOUND"
+    if http_status == 409:
+        return "CONFLICT"
+    if http_status in (408, 425, 429) or http_status >= 500:
+        return "TEMPORARY_FAILURE"
+    return "INVALID_ARGUMENT"
+
+
 class OperationError(ValueError):
     """The operation cannot be executed as requested."""
 
@@ -56,7 +74,8 @@ def run_operation(operation: Operation, inputs: dict, client: httpx.Client) -> d
 
     ``client`` carries the application base URL and the caller's credentials.
     The result always has ``status``: ``completed``, ``blocked_by_condition``
-    or ``http_error``; ``trace`` lists the requests that were actually sent.
+    or ``http_error`` (with a typed ``error``); ``trace`` lists the requests
+    that were actually sent.
     """
     check_inputs(operation, inputs)
     responses: dict[str, Any] = {}
@@ -81,11 +100,12 @@ def run_operation(operation: Operation, inputs: dict, client: httpx.Client) -> d
         body = None
         if step.body is not None:
             body = {key: _value_of(value, inputs, responses) for key, value in step.body.items()}
-        reply = client.request(step.method, path, json=body)
+        reply = client.request(step.method, path, json=body, headers=AGENT_HEADERS)
         trace.append({"step": step.id, "method": step.method, "path": path, "http_status": reply.status_code})
         if not reply.is_success:
             return {
                 "status": "http_error",
+                "error": error_code(reply.status_code),
                 "step": step.id,
                 "http_status": reply.status_code,
                 "body": reply.text[:1000],

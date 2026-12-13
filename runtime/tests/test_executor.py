@@ -65,6 +65,17 @@ def test_http_error_is_reported(operations):
         outcome = run_operation(operations["show_project_board"], {"project_id": 1}, client)
     assert outcome["status"] == "http_error"
     assert outcome["http_status"] == 404
+    assert outcome["error"] == "NOT_FOUND"
+
+
+@pytest.mark.parametrize(
+    ("status", "code"),
+    [(400, "INVALID_ARGUMENT"), (403, "FORBIDDEN"), (409, "CONFLICT"), (429, "TEMPORARY_FAILURE"), (503, "TEMPORARY_FAILURE")],
+)
+def test_error_types(operations, status, code):
+    with client_for(lambda request: httpx.Response(status, json={})) as client:
+        outcome = run_operation(operations["show_project_board"], {"project_id": 1}, client)
+    assert outcome["error"] == code
 
 
 def test_credentials_are_forwarded(operations):
@@ -78,6 +89,7 @@ def test_credentials_are_forwarded(operations):
     with client_for(handler, headers={"Cookie": "session=abc"}) as client:
         run_operation(operations["complete_task_if_subtasks_done"], {"task_id": 7}, client)
     assert seen["cookie"] == "session=abc"
+    assert seen["x-pnp-agent"] == "assistant"
 
 
 @pytest.mark.parametrize("inputs", [{}, {"task_id": "7"}, {"task_id": True}, {"task_id": 7, "extra": 1}])
