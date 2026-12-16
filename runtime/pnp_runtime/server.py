@@ -24,7 +24,7 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from langgraph.checkpoint.memory import InMemorySaver
 
 from .agent import MAX_MODEL_CALLS, MAX_TOOL_CALLS, build_agent
-from .config import Config, ConfigError, Identity, load_config, load_reviewed_package
+from .config import Config, ConfigError, Identity, load_config, load_approved_package
 from .executor import AGENT_HEADERS
 from .package import Package
 
@@ -51,7 +51,7 @@ class Settings:
         from .model import make_model
 
         return cls(
-            package=load_reviewed_package(config),
+            package=load_approved_package(config),
             app_base_url=config.application.base_url,
             model=make_model(config.model.name, config.model.base_url),
             app_name=config.application.name,

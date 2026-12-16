@@ -28,7 +28,7 @@ from langgraph.types import Command
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from .agent import build_agent
-from .config import Config, ConfigError, load_config, load_reviewed_package
+from .config import Config, ConfigError, load_config, load_approved_package
 from .package import Package
 
 REQUEST = re.compile(r"^(GET|POST|PATCH|PUT|DELETE) (/\S*)$")
@@ -301,7 +301,7 @@ def main() -> int:
     args = parser.parse_args()
     try:
         config = load_config(args.config)
-        package = load_reviewed_package(config)
+        package = load_approved_package(config)
         suite = load_suite(args.suite)
 
         from .model import make_model

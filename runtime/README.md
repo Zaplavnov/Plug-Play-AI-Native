@@ -34,21 +34,26 @@ uv sync
 uv run pytest
 ```
 
-### Ревью пакета
+### Одобрение
 
-Workflow интеграции только предлагает операции. Какие из них доступны ассистенту и на какие нужно подтверждение пользователя, решает разработчик приложения:
+Одобрение — этап workflow между разведкой и генерацией инструментов. Разведка предлагает, что ассистент мог бы делать в приложении (каталог возможностей). Разработчик решает, что из этого разрешено и на что нужно подтверждение пользователя. Инструменты генерируются только для одобренной части.
 
 ```bash
-uv run pnp-review draft ../integration/tasktracker-integration.json -o review.yaml
-# отредактировать review.yaml: enabled и confirmation для каждой операции
-uv run pnp-review apply ../integration/tasktracker-integration.json review.yaml -o package.reviewed.json
+# 1. Разведка: integration/discover.py -> catalog.json
+# 2. Файл одобрения; в нём правятся approved и confirmation
+uv run pnp-approve draft catalog.json -o approval.yaml
+# 3. Одобренная часть каталога идёт на генерацию инструментов
+uv run pnp-approve catalog catalog.json approval.yaml -o catalog.approved.json
+#    integration/manifest.py catalog.approved.json -> package.json
+# 4. Политика из файла одобрения переносится в пакет для движка
+uv run pnp-approve package package.json approval.yaml --catalog catalog.json -o package.approved.json
 ```
 
-В черновике все операции выключены, а подтверждение стоит на всём, что меняет данные. Файл ревью привязан к пакету по контрольной сумме: если пакет пересобран, ревью нужно пройти заново. Движок запускает только отревьюенный пакет.
+В черновике ничего не одобрено, а подтверждение стоит на всём, кроме чистого чтения. Файл одобрения привязан к каталогу по контрольной сумме: если разведка прошла заново, одобрять нужно заново. Шаг 4 проверяет, что пакет сгенерирован именно из одобренной части каталога. Движок запускает только одобренный пакет.
 
 ### Конфигурация
 
-Одно приложение описывается одним файлом `pnp.yaml`: название и описание для промпта, адрес API, путь к отревьюенному пакету, модель, порт и лимиты. Пример — [`examples/tasktracker/pnp.yaml`](examples/tasktracker/pnp.yaml). Секретов в файле нет: ключ модели берётся из `OPENAI_API_KEY`. `OPENAI_MODEL` и `OPENAI_BASE_URL` перекрывают значения из файла.
+Одно приложение описывается одним файлом `pnp.yaml`: название и описание для промпта, адрес API, путь к одобренному пакету, модель, порт и лимиты. Пример — [`examples/tasktracker/pnp.yaml`](examples/tasktracker/pnp.yaml). Секретов в файле нет: ключ модели берётся из `OPENAI_API_KEY`. `OPENAI_MODEL` и `OPENAI_BASE_URL` перекрывают значения из файла.
 
 ### Демо одной командой
 
@@ -56,7 +61,7 @@ uv run pnp-review apply ../integration/tasktracker-integration.json review.yaml 
 OPENAI_API_KEY=... ./examples/tasktracker/demo.sh /path/to/tasktracker
 ```
 
-Скрипт собирает отревьюенный пакет, поднимает движок и Task Tracker (ветка `pnp-ai-patch`, зависимости установлены) с временной базой. Чат открывается на http://localhost:1717.
+Скрипт собирает одобренный пакет, поднимает движок и Task Tracker (ветка `pnp-ai-patch`, зависимости установлены) с временной базой. Чат открывается на http://localhost:1717.
 
 ### Консольный чат
 

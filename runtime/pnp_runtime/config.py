@@ -61,15 +61,15 @@ class Limits(Section):
 
 class Config(Section):
     application: Application
-    # Path to the reviewed integration package, relative to this file.
+    # Path to the approved integration package, relative to this file.
     package: Path
     model: Model = Model()
     server: Server = Server()
     limits: Limits = Limits()
     storage: Storage = Storage()
     audit: Audit = Audit()
-    # Development only: run a package that has not passed pnp-review.
-    allow_unreviewed: bool = False
+    # Development only: run a package that has not passed pnp-approve.
+    allow_unapproved: bool = False
 
 
 class ConfigError(ValueError):
@@ -93,12 +93,12 @@ def load_config(path: str | Path | None = None) -> Config:
     return config
 
 
-def load_reviewed_package(config: Config) -> Package:
+def load_approved_package(config: Config) -> Package:
     package = load_package(config.package)
     pending = [op.capability_id for op in package.operations if op.review_required]
-    if pending and not config.allow_unreviewed:
+    if pending and not config.allow_unapproved:
         raise ConfigError(
-            f"operations have not been reviewed: {', '.join(pending)}. "
-            "Build the reviewed package with pnp-review (see README)."
+            f"operations have not been approved: {', '.join(pending)}. "
+            "Build the approved package with pnp-approve (see README)."
         )
     return package

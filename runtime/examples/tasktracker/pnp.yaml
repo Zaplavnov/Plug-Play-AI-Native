@@ -5,8 +5,9 @@ application:
   base_url: http://127.0.0.1:1717
 
 # Built by demo.sh, or by hand:
-#   pnp-review apply ../../../integration/tasktracker-integration.json review.yaml -o package.reviewed.json
-package: package.reviewed.json
+#   pnp-approve package ../../../integration/tasktracker-integration.json approval.yaml \
+#     --catalog ../../../integration/tasktracker-catalog.json -o package.approved.json
+package: package.approved.json
 
 model:
   # Any model of an OpenAI-compatible API; OPENAI_MODEL and OPENAI_BASE_URL override.

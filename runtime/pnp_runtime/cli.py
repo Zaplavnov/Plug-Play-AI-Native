@@ -8,7 +8,7 @@ import httpx
 from langgraph.types import Command
 
 from .agent import build_agent
-from .config import ConfigError, load_config, load_reviewed_package
+from .config import ConfigError, load_config, load_approved_package
 
 
 def _print_new(messages, seen: int) -> int:
@@ -40,7 +40,7 @@ def main() -> int:
     args = parser.parse_args()
     try:
         settings = load_config(args.config)
-        package = load_reviewed_package(settings)
+        package = load_approved_package(settings)
     except (ConfigError, OSError, ValueError) as error:
         print(f"Ошибка: {error}", file=sys.stderr)
         return 1

@@ -1,7 +1,7 @@
 [project]
 name = "pnp-runtime"
 version = "0.1.0"
-description = "Application Agent Runtime: runs an agent over a reviewed integration package"
+description = "Application Agent Runtime: runs an agent over an approved integration package"
 requires-python = ">=3.11"
 dependencies = [
   "ag-ui-langgraph>=0.1.0",
@@ -23,7 +23,7 @@ dev = ["pytest>=8"]
 [project.scripts]
 pnp-chat = "pnp_runtime.cli:main"
 pnp-eval = "pnp_runtime.evals:main"
-pnp-review = "pnp_runtime.review:main"
+pnp-approve = "pnp_runtime.approve:main"
 pnp-serve = "pnp_runtime.server:main"
 
 [build-system]

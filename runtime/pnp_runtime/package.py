@@ -93,7 +93,7 @@ class Operation(Record):
     review_required: bool
     limitations: list[str]
     evidence: list[Citation] = Field(min_length=1)
-    # Set by the review stage. When absent the runtime asks for confirmation
+    # Set by the approval stage. When absent the runtime asks for confirmation
     # before any operation that is not read-only.
     confirmation: Literal["required", "none"] | None = None
 

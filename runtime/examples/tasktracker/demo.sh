@@ -1,5 +1,5 @@
 #!/bin/sh
-# End-to-end demo: the reviewed package, the runtime and Task Tracker with the chat widget.
+# End-to-end demo: the approved package, the runtime and Task Tracker with the chat widget.
 # Usage: OPENAI_API_KEY=... [OPENAI_BASE_URL=...] ./demo.sh /path/to/tasktracker
 # The Task Tracker checkout must be on the pnp-ai-patch branch with dependencies installed.
 set -eu
@@ -10,7 +10,8 @@ runtime="$here/../.."
 [ -d "$app/node_modules/pnp-ai-react" ] || { echo "Run 'npm install' in $app on the pnp-ai-patch branch first." >&2; exit 1; }
 
 cd "$runtime"
-uv run pnp-review apply ../integration/tasktracker-integration.json "$here/review.yaml" -o "$here/package.reviewed.json"
+uv run pnp-approve package ../integration/tasktracker-integration.json "$here/approval.yaml" \
+  --catalog ../integration/tasktracker-catalog.json -o "$here/package.approved.json"
 
 data="$(mktemp -d)"
 cleanup() { kill "$runtime_pid" "$app_pid" 2>/dev/null || true; rm -rf "$data"; }
