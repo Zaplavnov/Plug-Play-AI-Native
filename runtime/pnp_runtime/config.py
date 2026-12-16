@@ -16,11 +16,21 @@ class Section(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 
+class Identity(Section):
+    """How to learn who the current user is: a request sent with the user's own credentials."""
+
+    request: str = Field(pattern=r"^GET /\S*$")
+    # Field of the JSON response that identifies the user, e.g. ``id`` or ``user.id``.
+    field: str
+
+
 class Application(Section):
     name: str
     description: str = ""
     # Where the runtime reaches the application API.
     base_url: str
+    # Without it conversations are not bound to a user: fine only for an application without accounts.
+    identity: Identity | None = None
 
 
 class Model(Section):
@@ -32,6 +42,16 @@ class Model(Section):
 class Server(Section):
     host: str = "127.0.0.1"
     port: int = 8717
+
+
+class Storage(Section):
+    # SQLite file with conversations, relative to the configuration file; in memory when not set.
+    path: Path | None = None
+
+
+class Audit(Section):
+    # JSON Lines file with every operation the assistant ran; relative to the configuration file.
+    path: Path | None = None
 
 
 class Limits(Section):
@@ -46,6 +66,8 @@ class Config(Section):
     model: Model = Model()
     server: Server = Server()
     limits: Limits = Limits()
+    storage: Storage = Storage()
+    audit: Audit = Audit()
     # Development only: run a package that has not passed pnp-review.
     allow_unreviewed: bool = False
 
@@ -60,6 +82,10 @@ def load_config(path: str | Path | None = None) -> Config:
         raise ConfigError(f"configuration file not found: {path}")
     config = Config.model_validate(yaml.safe_load(path.read_text(encoding="utf-8")))
     config.package = (path.parent / config.package).resolve()
+    if config.storage.path:
+        config.storage.path = (path.parent / config.storage.path).resolve()
+    if config.audit.path:
+        config.audit.path = (path.parent / config.audit.path).resolve()
     config.model.name = os.environ.get("OPENAI_MODEL") or config.model.name
     config.model.base_url = os.environ.get("OPENAI_BASE_URL") or config.model.base_url
     if not config.model.name:

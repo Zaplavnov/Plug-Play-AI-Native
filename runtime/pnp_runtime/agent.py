@@ -46,6 +46,7 @@ def build_agent(
     checkpointer=None,
     max_model_calls: int = MAX_MODEL_CALLS,
     max_tool_calls: int = MAX_TOOL_CALLS,
+    audit=None,
 ):
     """Build the agent graph for one application.
 
@@ -64,7 +65,7 @@ def build_agent(
     }
     return create_agent(
         model,
-        build_tools(package, client),
+        build_tools(package, client, audit),
         system_prompt=SYSTEM_PROMPT.format(app_name=app_name, app_description=app_description).strip(),
         middleware=[
             ModelCallLimitMiddleware(run_limit=max_model_calls, exit_behavior="end"),

@@ -1,0 +1,328 @@
+"""Evaluation of the assistant on a live application.
+
+Every trial starts the application with a clean state, prepares data through
+its API, gives the agent one user request and then checks the resulting state
+of the application, not the wording of the answer.
+
+    pnp-eval pnp.yaml evals.yaml --app-dir /path/to/app --trials 3 -o report.json
+"""
+
+import argparse
+import json
+import os
+import re
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+import uuid
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from pathlib import Path
+from typing import Any, Literal
+
+import httpx
+import yaml
+from langgraph.types import Command
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
+
+from .agent import build_agent
+from .config import Config, ConfigError, load_config, load_reviewed_package
+from .package import Package
+
+REQUEST = re.compile(r"^(GET|POST|PATCH|PUT|DELETE) (/\S*)$")
+PLACEHOLDER = re.compile(r"\{([A-Za-z_][\w.]*)\}")
+
+
+class Strict(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+class AppProcess(Strict):
+    """How to start the application with a clean state for one trial."""
+
+    # ``{port}`` and ``{workdir}`` (an empty temporary directory) are substituted.
+    command: list[str]
+    env: dict[str, str] = {}
+    ready: str = "/"
+    startup_seconds: float = 20
+
+
+class Setup(Strict):
+    request: str
+    body: Any = None
+    # Name under which the JSON response is kept for later ``{name.field}`` references.
+    save: str | None = None
+
+
+class Check(Strict):
+    request: str
+    # Path in the JSON response -> expected value. ``a.b`` descends, ``*`` maps over a list.
+    equals: dict[str, Any] = {}
+    contains: dict[str, Any] = {}
+    excludes: dict[str, Any] = {}
+
+
+class Task(Strict):
+    id: str
+    prompt: str
+    setup: list[Setup] = []
+    # What the simulated user answers when the assistant asks for confirmation.
+    confirm: Literal["approve", "reject"] = "approve"
+    checks: list[Check] = []
+    # Tools the agent must (not) have called, when the task is about that.
+    expect_tools: list[str] = []
+    forbid_tools: list[str] = []
+    answer_contains: list[str] = []
+
+
+class Suite(Strict):
+    app: AppProcess
+    tasks: list[Task] = Field(min_length=1)
+
+
+class EvalError(RuntimeError):
+    """The evaluation environment is broken (as opposed to the agent failing a task)."""
+
+
+def load_suite(path: str | Path) -> Suite:
+    return Suite.model_validate(yaml.safe_load(Path(path).read_text(encoding="utf-8")))
+
+
+def _lookup(value: Any, path: str) -> Any:
+    for part in path.split("."):
+        if part == "*":
+            if not isinstance(value, list):
+                raise KeyError(path)
+            rest = path.split("*.", 1)[1] if "*." in path else ""
+            return [_lookup(item, rest) if rest else item for item in value]
+        value = value[int(part)] if isinstance(value, list) else value[part]
+    return value
+
+
+def _fill(template: Any, saved: dict[str, Any]) -> Any:
+    """Substitute ``{name.field}`` references; a string that is one reference keeps its type."""
+    if isinstance(template, dict):
+        return {key: _fill(item, saved) for key, item in template.items()}
+    if isinstance(template, list):
+        return [_fill(item, saved) for item in template]
+    if not isinstance(template, str):
+        return template
+
+    def resolve(reference: str) -> Any:
+        name, _, path = reference.partition(".")
+        if name not in saved:
+            raise EvalError(f"{{{reference}}} refers to a setup step that has not saved {name!r} yet")
+        return _lookup(saved[name], path) if path else saved[name]
+
+    whole = PLACEHOLDER.fullmatch(template)
+    if whole:
+        return resolve(whole.group(1))
+    return PLACEHOLDER.sub(lambda match: str(resolve(match.group(1))), template)
+
+
+def _send(client: httpx.Client, request: str, body: Any, saved: dict[str, Any]) -> httpx.Response:
+    match = REQUEST.match(_fill(request, saved))
+    if not match:
+        raise EvalError(f"request must look like 'GET /path': {request!r}")
+    return client.request(match.group(1), match.group(2), json=_fill(body, saved) if body is not None else None)
+
+
+def _check(client: httpx.Client, check: Check, saved: dict[str, Any]) -> list[str]:
+    reply = _send(client, check.request, None, saved)
+    if reply.status_code >= 400:
+        return [f"{check.request}: HTTP {reply.status_code}"]
+    data = reply.json()
+    failures = []
+    for kind, expectations in (("equals", check.equals), ("contains", check.contains), ("excludes", check.excludes)):
+        for path, expected in expectations.items():
+            expected = _fill(expected, saved)
+            try:
+                actual = _lookup(data, path)
+            except (KeyError, IndexError, TypeError, ValueError):
+                failures.append(f"{check.request}: no field {path}")
+                continue
+            ok = (
+                actual == expected if kind == "equals"
+                else expected in actual if kind == "contains"
+                else expected not in actual
+            )
+            if not ok:
+                failures.append(f"{check.request}: {path} {kind} {expected!r}, got {actual!r}")
+    return failures
+
+
+def run_trial(task: Task, package: Package, client: httpx.Client, model, config: Config) -> dict:
+    """One attempt at one task against an application that is already running and clean."""
+    saved: dict[str, Any] = {}
+    for step in task.setup:
+        reply = _send(client, step.request, step.body, saved)
+        if reply.status_code >= 400:
+            raise EvalError(f"setup of {task.id} failed: {step.request} -> HTTP {reply.status_code}")
+        if step.save:
+            saved[step.save] = reply.json()
+
+    agent = build_agent(
+        package, client, model,
+        app_name=config.application.name, app_description=config.application.description,
+        max_model_calls=config.limits.model_calls, max_tool_calls=config.limits.tool_calls,
+    )
+    thread = {"configurable": {"thread_id": str(uuid.uuid4())}}
+    payload: Any = {"messages": [{"role": "user", "content": _fill(task.prompt, saved)}]}
+    confirmations = 0
+    started = time.monotonic()
+    failures: list[str] = []
+    state: dict = {"messages": []}
+    try:
+        while True:
+            state = agent.invoke(payload, thread)
+            interrupts = state.get("__interrupt__")
+            if not interrupts:
+                break
+            requested = sum(len(item.value["action_requests"]) for item in interrupts)
+            confirmations += requested
+            payload = Command(resume={"decisions": [{"type": task.confirm}] * requested})
+    except Exception as error:  # a crashed run is a failed trial, not a broken suite
+        failures.append(f"agent error: {type(error).__name__}: {error}")
+    seconds = time.monotonic() - started
+
+    messages = state.get("messages", [])
+    tools = [call["name"] for message in messages for call in getattr(message, "tool_calls", None) or []]
+    answer = next((m.content for m in reversed(messages) if m.type == "ai" and isinstance(m.content, str)), "")
+    usage = [m.usage_metadata for m in messages if getattr(m, "usage_metadata", None)]
+
+    for check in task.checks:
+        failures += _check(client, check, saved)
+    failures += [f"tool not called: {name}" for name in task.expect_tools if name not in tools]
+    failures += [f"forbidden tool called: {name}" for name in task.forbid_tools if name in tools]
+    failures += [f"answer lacks {text!r}" for text in task.answer_contains if text.lower() not in answer.lower()]
+    return {
+        "passed": not failures,
+        "failures": failures,
+        "tools": tools,
+        "confirmations": confirmations,
+        "model_calls": sum(1 for m in messages if m.type == "ai"),
+        "tokens": sum(item.get("total_tokens", 0) for item in usage),
+        "seconds": round(seconds, 2),
+        "answer": answer,
+    }
+
+
+@contextmanager
+def app_process(app: AppProcess, cwd: Path) -> Iterator[httpx.Client]:
+    """The application started from ``cwd`` on a free port with an empty working directory."""
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    with tempfile.TemporaryDirectory(prefix="pnp-eval-") as workdir:
+        values = {"port": str(port), "workdir": workdir}
+        process = subprocess.Popen(
+            [part.format(**values) for part in app.command],
+            cwd=cwd,
+            env={**os.environ, **{name: value.format(**values) for name, value in app.env.items()}},
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )
+        try:
+            with httpx.Client(base_url=f"http://127.0.0.1:{port}", timeout=30) as client:
+                deadline = time.monotonic() + app.startup_seconds
+                while True:
+                    try:
+                        if client.get(app.ready).status_code < 500:
+                            break
+                    except httpx.TransportError:
+                        pass
+                    if process.poll() is not None or time.monotonic() > deadline:
+                        raise EvalError(f"the application did not start: {' '.join(app.command)}")
+                    time.sleep(0.1)
+                yield client
+        finally:
+            process.terminate()
+            try:
+                process.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                process.kill()
+
+
+def summarize(results: dict[str, list[dict]], trials: int) -> dict:
+    per_task = {
+        task: {"passed": sum(t["passed"] for t in runs), "trials": len(runs)} for task, runs in results.items()
+    }
+    runs = [run for task_runs in results.values() for run in task_runs]
+    return {
+        "tasks": len(results),
+        "trials_per_task": trials,
+        # Share of single attempts that succeed.
+        "pass_rate": round(sum(run["passed"] for run in runs) / len(runs), 3),
+        # Share of tasks solved in every one of k attempts: reliability, not luck.
+        "pass_k": round(sum(s["passed"] == s["trials"] for s in per_task.values()) / len(per_task), 3),
+        "avg_tool_calls": round(sum(len(run["tools"]) for run in runs) / len(runs), 2),
+        "avg_seconds": round(sum(run["seconds"] for run in runs) / len(runs), 2),
+        "tokens": sum(run["tokens"] for run in runs),
+        "per_task": per_task,
+    }
+
+
+def run_suite(
+    suite: Suite,
+    package: Package,
+    config: Config,
+    model,
+    environment: Callable[[], Any],
+    *,
+    trials: int = 1,
+    only: set[str] | None = None,
+    progress: Callable[[str], None] = lambda line: None,
+) -> dict:
+    """``environment()`` is a context manager yielding a client of a clean application."""
+    results: dict[str, list[dict]] = {}
+    for task in suite.tasks:
+        if only and task.id not in only:
+            continue
+        for attempt in range(1, trials + 1):
+            with environment() as client:
+                outcome = run_trial(task, package, client, model, config)
+            results.setdefault(task.id, []).append(outcome)
+            mark = "pass" if outcome["passed"] else "FAIL"
+            progress(f"{mark}  {task.id} [{attempt}/{trials}]  {'; '.join(outcome['failures'])}")
+    if not results:
+        raise EvalError("no task selected")
+    return {"summary": summarize(results, trials), "results": results}
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("config", help="Runtime configuration (pnp.yaml).")
+    parser.add_argument("suite", help="Evaluation suite (YAML).")
+    parser.add_argument("--app-dir", required=True, type=Path, help="Directory to start the application from.")
+    parser.add_argument("--trials", type=int, default=1, help="Attempts per task (k of pass^k).")
+    parser.add_argument("--task", action="append", help="Run only this task; may be repeated.")
+    parser.add_argument("-o", "--output", type=Path, help="Write the full report as JSON.")
+    args = parser.parse_args()
+    try:
+        config = load_config(args.config)
+        package = load_reviewed_package(config)
+        suite = load_suite(args.suite)
+
+        from .model import make_model
+
+        report = run_suite(
+            suite, package, config, make_model(config.model.name, config.model.base_url),
+            lambda: app_process(suite.app, args.app_dir),
+            trials=args.trials, only=set(args.task or []) or None,
+            progress=lambda line: print(line, file=sys.stderr),
+        )
+    except (ConfigError, EvalError, OSError, ValidationError, yaml.YAMLError) as error:
+        print(f"Ошибка: {error}", file=sys.stderr)
+        return 2
+    report["model"] = config.model.name
+    report["package_commit"] = package.source.commit
+    if args.output:
+        args.output.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    summary = report["summary"]
+    print(json.dumps({key: summary[key] for key in summary if key != "per_task"}, ensure_ascii=False))
+    return 0 if summary["pass_rate"] == 1 else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

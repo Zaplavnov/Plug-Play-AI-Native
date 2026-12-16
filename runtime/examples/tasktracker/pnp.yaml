@@ -19,3 +19,13 @@ server:
 limits:
   model_calls: 12
   tool_calls: 20
+
+# Task Tracker has no accounts. For an application with users, tell the runtime how to identify them:
+# application:
+#   identity: {request: GET /api/me, field: id}
+
+# Uncomment to keep conversations across restarts and to log every operation the assistant ran.
+# storage:
+#   path: threads.db
+# audit:
+#   path: audit.jsonl

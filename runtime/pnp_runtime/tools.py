@@ -1,6 +1,7 @@
 """Turn integration package operations into tools an agent can call."""
 
 import json
+from collections.abc import Callable
 
 import httpx
 from langchain_core.tools import BaseTool, StructuredTool
@@ -18,7 +19,7 @@ def describe(operation: Operation) -> str:
     return text
 
 
-def _make_tool(operation: Operation, client: httpx.Client) -> BaseTool:
+def _make_tool(operation: Operation, client: httpx.Client, audit: Callable[[dict], None] | None) -> BaseTool:
     def call(**inputs) -> str:
         try:
             outcome = run_operation(operation, inputs, client)
@@ -26,7 +27,15 @@ def _make_tool(operation: Operation, client: httpx.Client) -> BaseTool:
             outcome = {"status": "rejected", "error": "INVALID_ARGUMENT", "message": str(error)}
         except httpx.HTTPError as error:
             outcome = {"status": "network_error", "error": "TEMPORARY_FAILURE", "message": str(error)}
-        outcome.pop("trace", None)
+        trace = outcome.pop("trace", [])
+        if audit:
+            audit({
+                "operation": operation.capability_id,
+                "inputs": inputs,
+                "status": outcome["status"],
+                "error": outcome.get("error"),
+                "requests": [f"{item['method']} {item['path']} -> {item['http_status']}" for item in trace],
+            })
         text = json.dumps(outcome, ensure_ascii=False)
         if len(text) > MAX_RESULT_CHARS:
             text = text[:MAX_RESULT_CHARS] + "… [результат обрезан]"
@@ -40,6 +49,11 @@ def _make_tool(operation: Operation, client: httpx.Client) -> BaseTool:
     )
 
 
-def build_tools(package: Package, client: httpx.Client) -> list[BaseTool]:
-    """One tool per operation; the model sees only name, description and inputSchema."""
-    return [_make_tool(operation, client) for operation in package.operations]
+def build_tools(
+    package: Package, client: httpx.Client, audit: Callable[[dict], None] | None = None
+) -> list[BaseTool]:
+    """One tool per operation; the model sees only name, description and inputSchema.
+
+    ``audit`` receives a record of every operation that was actually run.
+    """
+    return [_make_tool(operation, client, audit) for operation in package.operations]

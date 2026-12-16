@@ -50,3 +50,69 @@ def test_confirmation_round_trip_forwards_credentials(package):
 def test_health(package):
     client = TestClient(create_app(Settings(package, "http://app.test", ScriptedModel(responses=[]))))
     assert "show_project_board" in client.get("/health").json()["tools"]
+
+
+def identified(package, model, app, **extra):
+    """An application with accounts: the cookie value is the user id."""
+
+    def handler(request):
+        if request.url.path == "/api/me":
+            user = request.headers.get("cookie")
+            return httpx.Response(200, json={"user": {"id": user}}) if user else httpx.Response(401, json={})
+        return app(request)
+
+    from pnp_runtime.config import Identity
+
+    return Settings(package, "http://app.test", model, transport=httpx.MockTransport(handler),
+                    identity=Identity(request="GET /api/me", field="user.id"), **extra)
+
+
+def run(client, run_id, cookie, **extra):
+    body = {"threadId": "t1", "runId": run_id, "state": {}, "tools": [], "context": [],
+            "forwardedProps": {}, "messages": MESSAGES, **extra}
+    headers = {"accept": "text/event-stream", **({"cookie": cookie} if cookie else {})}
+    reply = client.post("/agent", json=body, headers=headers)
+    events = [json.loads(line[5:]) for line in reply.text.splitlines() if line.startswith("data:")]
+    return reply.status_code, events
+
+
+def test_thread_belongs_to_the_user_who_started_it(package):
+    app = FakeApp({"id": 7, "tags": [], "subtasks": []})
+    model = ScriptedModel(responses=[
+        call("complete_task_if_subtasks_done", task_id=7),  # alice: pauses for confirmation
+        AIMessage(content="чем помочь?"),                   # mallory: a fresh conversation
+    ])
+    client = TestClient(create_app(identified(package, model, app)))
+
+    status, events = run(client, "r1", "alice")
+    assert status == 200 and events[0]["threadId"] == "t1"
+    interrupt = events[-1]["outcome"]["interrupts"][0]
+
+    assert run(client, "r2", None)[0] == 401
+
+    resume = [{"interruptId": interrupt["id"], "status": "resolved", "payload": {"decisions": [{"type": "approve"}]}}]
+    status, events = run(client, "r3", "mallory", resume=resume)
+    assert status == 200
+    assert app.requests == []  # alice's pending action was not approved by someone else
+
+
+def test_conversation_survives_restart_and_actions_are_audited(package, tmp_path):
+    app = FakeApp({"id": 7, "tags": [], "subtasks": []})
+    model = ScriptedModel(responses=[call("complete_task_if_subtasks_done", task_id=7), AIMessage(content="завершено")])
+    settings = identified(package, model, app, storage_path=tmp_path / "threads.db", audit_path=tmp_path / "audit.jsonl")
+
+    with TestClient(create_app(settings)) as client:
+        interrupt = run(client, "r1", "alice")[1][-1]["outcome"]["interrupts"][0]
+    assert not (tmp_path / "audit.jsonl").exists()
+
+    resume = [{"interruptId": interrupt["id"], "status": "resolved", "payload": {"decisions": [{"type": "approve"}]}}]
+    with TestClient(create_app(settings)) as client:  # a new process with the same storage
+        status, events = run(client, "r2", "alice", resume=resume)
+    assert status == 200 and "outcome" not in events[-1]
+    assert [method for method, _, _ in app.requests] == ["GET", "POST"]
+
+    record = json.loads((tmp_path / "audit.jsonl").read_text(encoding="utf-8"))
+    assert record["user"] == "alice" and record["thread"] == "t1"
+    assert record["operation"] == "complete_task_if_subtasks_done" and record["status"] == "completed"
+    assert record["requests"] == ["GET /api/tasks/7 -> 200", "POST /api/tasks/7/complete -> 200"]
+    assert "alice" not in json.dumps(record["requests"])

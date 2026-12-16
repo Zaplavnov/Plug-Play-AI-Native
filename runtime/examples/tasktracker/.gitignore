@@ -1,1 +1,4 @@
 package.reviewed.json
+threads.db*
+audit.jsonl
+report.json
