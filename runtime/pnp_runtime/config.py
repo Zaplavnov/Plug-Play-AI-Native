@@ -1,0 +1,78 @@
+"""Runtime configuration: one YAML file per connected application.
+
+Secrets stay out of the file: the model API key comes from ``OPENAI_API_KEY``.
+"""
+
+import os
+from pathlib import Path
+
+import yaml
+from pydantic import BaseModel, ConfigDict, Field
+
+from .package import Package, load_package
+
+
+class Section(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+class Application(Section):
+    name: str
+    description: str = ""
+    # Where the runtime reaches the application API.
+    base_url: str
+
+
+class Model(Section):
+    # OPENAI_MODEL and OPENAI_BASE_URL override these values.
+    name: str | None = None
+    base_url: str | None = None
+
+
+class Server(Section):
+    host: str = "127.0.0.1"
+    port: int = 8717
+
+
+class Limits(Section):
+    model_calls: int = Field(default=12, ge=1)
+    tool_calls: int = Field(default=20, ge=1)
+
+
+class Config(Section):
+    application: Application
+    # Path to the reviewed integration package, relative to this file.
+    package: Path
+    model: Model = Model()
+    server: Server = Server()
+    limits: Limits = Limits()
+    # Development only: run a package that has not passed pnp-review.
+    allow_unreviewed: bool = False
+
+
+class ConfigError(ValueError):
+    """The configuration cannot be used to start the runtime."""
+
+
+def load_config(path: str | Path | None = None) -> Config:
+    path = Path(path or os.environ.get("PNP_CONFIG") or "pnp.yaml")
+    if not path.is_file():
+        raise ConfigError(f"configuration file not found: {path}")
+    config = Config.model_validate(yaml.safe_load(path.read_text(encoding="utf-8")))
+    config.package = (path.parent / config.package).resolve()
+    config.model.name = os.environ.get("OPENAI_MODEL") or config.model.name
+    config.model.base_url = os.environ.get("OPENAI_BASE_URL") or config.model.base_url
+    if not config.model.name:
+        raise ConfigError("set model.name in the configuration or OPENAI_MODEL")
+    return config
+
+
+def load_reviewed_package(config: Config) -> Package:
+    package = load_package(config.package)
+    pending = [op.capability_id for op in package.operations if op.review_required]
+    if pending and not config.allow_unreviewed:
+        raise ConfigError(
+            f"operations have not been reviewed: {', '.join(pending)}. "
+            "Build the reviewed package with pnp-review (see README)."
+        )
+    return package

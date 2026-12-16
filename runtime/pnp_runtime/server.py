@@ -5,7 +5,8 @@ server, so the browser sends the user's credentials along. They are forwarded
 to the application API for this request only and are never stored or logged.
 """
 
-import os
+import argparse
+import sys
 from dataclasses import dataclass, field
 
 import httpx
@@ -16,8 +17,9 @@ from fastapi import FastAPI, Request
 from fastapi.responses import StreamingResponse
 from langgraph.checkpoint.memory import InMemorySaver
 
-from .agent import build_agent
-from .package import Package, load_package
+from .agent import MAX_MODEL_CALLS, MAX_TOOL_CALLS, build_agent
+from .config import Config, ConfigError, load_config, load_reviewed_package
+from .package import Package
 
 FORWARDED_HEADERS = ("cookie", "authorization")
 
@@ -29,27 +31,27 @@ class Settings:
     model: object
     app_name: str = "приложение"
     app_description: str = ""
+    max_model_calls: int = MAX_MODEL_CALLS
+    max_tool_calls: int = MAX_TOOL_CALLS
     # Test hook: a transport for the application API client.
     transport: httpx.BaseTransport | None = field(default=None, repr=False)
 
     @classmethod
-    def from_env(cls) -> "Settings":
+    def from_config(cls, config: Config) -> "Settings":
         from .model import make_model
 
-        missing = [name for name in ("PNP_PACKAGE", "PNP_APP_BASE_URL", "OPENAI_MODEL") if not os.environ.get(name)]
-        if missing:
-            raise RuntimeError(f"Set environment variables: {', '.join(missing)}")
         return cls(
-            package=load_package(os.environ["PNP_PACKAGE"]),
-            app_base_url=os.environ["PNP_APP_BASE_URL"],
-            model=make_model(os.environ["OPENAI_MODEL"]),
-            app_name=os.environ.get("PNP_APP_NAME", "приложение"),
-            app_description=os.environ.get("PNP_APP_DESCRIPTION", ""),
+            package=load_reviewed_package(config),
+            app_base_url=config.application.base_url,
+            model=make_model(config.model.name, config.model.base_url),
+            app_name=config.application.name,
+            app_description=config.application.description,
+            max_model_calls=config.limits.model_calls,
+            max_tool_calls=config.limits.tool_calls,
         )
 
 
-def create_app(settings: Settings | None = None) -> FastAPI:
-    settings = settings or Settings.from_env()
+def create_app(settings: Settings) -> FastAPI:
     checkpointer = InMemorySaver()
     app = FastAPI(title="Plug and Play AI Native runtime")
 
@@ -71,6 +73,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     app_name=settings.app_name,
                     app_description=settings.app_description,
                     checkpointer=checkpointer,
+                    max_model_calls=settings.max_model_calls,
+                    max_tool_calls=settings.max_tool_calls,
                 )
                 agent = LangGraphAgent(
                     name="assistant", graph=graph, emit_interrupt_outcome=True, emit_raw_events=False
@@ -91,12 +95,17 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     return app
 
 
-def main() -> None:
+def main() -> int:
     import uvicorn
 
-    uvicorn.run(
-        "pnp_runtime.server:create_app",
-        factory=True,
-        host=os.environ.get("PNP_HOST", "127.0.0.1"),
-        port=int(os.environ.get("PNP_PORT", "8717")),
-    )
+    parser = argparse.ArgumentParser(description="Serve the assistant for one application.")
+    parser.add_argument("config", nargs="?", help="Path to pnp.yaml (default: $PNP_CONFIG or ./pnp.yaml).")
+    args = parser.parse_args()
+    try:
+        config = load_config(args.config)
+        settings = Settings.from_config(config)
+    except (ConfigError, OSError, ValueError) as error:
+        print(f"Ошибка: {error}", file=sys.stderr)
+        return 1
+    uvicorn.run(create_app(settings), host=config.server.host, port=config.server.port)
+    return 0

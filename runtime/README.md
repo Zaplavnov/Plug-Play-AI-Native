@@ -34,27 +34,47 @@ uv sync
 uv run pytest
 ```
 
-Консольный чат с запущенным приложением. Модель подключается через OpenAI-совместимый API: задайте `OPENAI_API_KEY`, при необходимости `OPENAI_BASE_URL`.
+### Ревью пакета
+
+Workflow интеграции только предлагает операции. Какие из них доступны ассистенту и на какие нужно подтверждение пользователя, решает разработчик приложения:
 
 ```bash
-uv run pnp-chat ../integration/tasktracker-integration.json \
-  --base-url http://127.0.0.1:1717 --model YOUR_MODEL \
-  --app-name "Task Tracker" --app-description "Локальная доска задач с проектами, колонками и тегами."
+uv run pnp-review draft ../integration/tasktracker-integration.json -o review.yaml
+# отредактировать review.yaml: enabled и confirmation для каждой операции
+uv run pnp-review apply ../integration/tasktracker-integration.json review.yaml -o package.reviewed.json
+```
+
+В черновике все операции выключены, а подтверждение стоит на всём, что меняет данные. Файл ревью привязан к пакету по контрольной сумме: если пакет пересобран, ревью нужно пройти заново. Движок запускает только отревьюенный пакет.
+
+### Конфигурация
+
+Одно приложение описывается одним файлом `pnp.yaml`: название и описание для промпта, адрес API, путь к отревьюенному пакету, модель, порт и лимиты. Пример — [`examples/tasktracker/pnp.yaml`](examples/tasktracker/pnp.yaml). Секретов в файле нет: ключ модели берётся из `OPENAI_API_KEY`. `OPENAI_MODEL` и `OPENAI_BASE_URL` перекрывают значения из файла.
+
+### Демо одной командой
+
+```bash
+OPENAI_API_KEY=... ./examples/tasktracker/demo.sh /path/to/tasktracker
+```
+
+Скрипт собирает отревьюенный пакет, поднимает движок и Task Tracker (ветка `pnp-ai-patch`, зависимости установлены) с временной базой. Чат открывается на http://localhost:1717.
+
+### Консольный чат
+
+```bash
+uv run pnp-chat examples/tasktracker/pnp.yaml
 ```
 
 Подойдёт любой OpenAI-совместимый сервер с поддержкой вызова функций, например локальный [ChatMock](https://github.com/RayBytes/ChatMock), см. [ниже](#модель-через-chatmock). Движок обращается к Chat Completions API.
 
-Вызовы инструментов и их ответы печатаются в stderr. Перед изменяющей операцией чат спрашивает подтверждение.
+Вызовы инструментов и их ответы печатаются в stderr. Перед операцией, требующей подтверждения, чат спрашивает его.
 
 ## HTTP API
 
 ```bash
-PNP_PACKAGE=../integration/tasktracker-integration.json \
-PNP_APP_BASE_URL=http://127.0.0.1:1717 OPENAI_MODEL=YOUR_MODEL \
-PNP_APP_NAME="Task Tracker" uv run pnp-serve
+uv run pnp-serve examples/tasktracker/pnp.yaml
 ```
 
-Сервер слушает `127.0.0.1:8717` (`PNP_HOST`, `PNP_PORT`). `POST /agent` принимает `RunAgentInput` протокола AG-UI и отвечает потоком событий (SSE). `GET /health` показывает список инструментов.
+Сервер слушает адрес из секции `server` (по умолчанию `127.0.0.1:8717`). `POST /agent` принимает `RunAgentInput` протокола AG-UI и отвечает потоком событий (SSE). `GET /health` показывает список инструментов.
 
 Приложение проксирует на этот сервер путь своего домена, например `/ai/`. Тогда браузер сам присылает куки пользователя, а движок пересылает `Cookie` и `Authorization` в API приложения. Прокси не должен буферизовать ответ (для nginx — `proxy_buffering off`).
 

@@ -1,7 +1,6 @@
 """Console chat with the agent, for trying a package against a running application."""
 
 import argparse
-import os
 import sys
 import uuid
 
@@ -9,7 +8,7 @@ import httpx
 from langgraph.types import Command
 
 from .agent import build_agent
-from .package import load_package
+from .config import ConfigError, load_config, load_reviewed_package
 
 
 def _print_new(messages, seen: int) -> int:
@@ -37,27 +36,23 @@ def _ask_decisions(interrupts) -> dict:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("package", help="Path to the reviewed integration package (JSON).")
-    parser.add_argument("--base-url", default=os.environ.get("PNP_APP_BASE_URL"),
-                        help="Application API base URL, e.g. http://127.0.0.1:1717")
-    parser.add_argument("--model", default=os.environ.get("OPENAI_MODEL"),
-                        help="Chat model name for the OpenAI-compatible API.")
-    parser.add_argument("--app-name", default=os.environ.get("PNP_APP_NAME", "приложение"))
-    parser.add_argument("--app-description", default=os.environ.get("PNP_APP_DESCRIPTION", ""))
+    parser.add_argument("config", nargs="?", help="Path to pnp.yaml (default: $PNP_CONFIG or ./pnp.yaml).")
     args = parser.parse_args()
-    if not args.base_url:
-        parser.error("Specify --base-url or set PNP_APP_BASE_URL.")
-    if not args.model:
-        parser.error("Specify --model or set OPENAI_MODEL.")
+    try:
+        settings = load_config(args.config)
+        package = load_reviewed_package(settings)
+    except (ConfigError, OSError, ValueError) as error:
+        print(f"Ошибка: {error}", file=sys.stderr)
+        return 1
 
     from .model import make_model
 
-    package = load_package(args.package)
     config = {"configurable": {"thread_id": str(uuid.uuid4())}}
-    with httpx.Client(base_url=args.base_url, timeout=30) as client:
+    with httpx.Client(base_url=settings.application.base_url, timeout=30) as client:
         agent = build_agent(
-            package, client, make_model(args.model),
-            app_name=args.app_name, app_description=args.app_description,
+            package, client, make_model(settings.model.name, settings.model.base_url),
+            app_name=settings.application.name, app_description=settings.application.description,
+            max_model_calls=settings.limits.model_calls, max_tool_calls=settings.limits.tool_calls,
         )
         print(f"Инструменты: {', '.join(op.capability_id for op in package.operations)}")
         print("Пустая строка или Ctrl-D — выход.")
