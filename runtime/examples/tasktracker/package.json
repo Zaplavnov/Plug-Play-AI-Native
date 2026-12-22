@@ -1,0 +1,1706 @@
+{
+  "schema_version": 1,
+  "kind": "integration_package",
+  "source": {
+    "commit": "9d593df33e2b5baba0b274cc3b0913ed6634df24",
+    "catalog_sha256": "3172ef6e8f2c9b89297c6ccd786974c2a1fae9fe9c424b49d9b267443ede3242"
+  },
+  "compiler_model": "gpt-6.1-sol",
+  "operations": [
+    {
+      "capability_id": "show_home",
+      "inputs": {},
+      "steps": [
+        {
+          "id": "get_home",
+          "method": "GET",
+          "path": "/api/home",
+          "path_params": {},
+          "body": null,
+          "only_if_all_true": null
+        }
+      ],
+      "title": "Показать сводку работы и ближайшие сроки",
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "additionalProperties": false
+      },
+      "review_required": true,
+      "limitations": [
+        "Единица поля tracked в статистике не подтверждена.",
+        "В приведённых диапазонах доказательств не раскрыты единицы поля tracked."
+      ],
+      "evidence": [
+        {
+          "path": "server/index.js",
+          "start": 93,
+          "end": 99,
+          "excerpt": "app.post('/api/push/unsubscribe', async (req) => store.deletePushSubscription(req.body?.endpoint));\napp.post('/api/push/test', async () => reminders.test());\n\napp.get('/api/home', async () => ({ projects: store.listProjects(), dueSoon: store.dueSoon({ days: 7, limit: 12 }), tags: store.listTags() }));\n\napp.get('/api/tags', async () => store.listTags());\napp.get('/api/timeline', async () => store.timeline());"
+        },
+        {
+          "path": "server/db.js",
+          "start": 964,
+          "end": 1002,
+          "excerpt": "  return projects.map((p) => {\n    const st = stats.get(p.id);\n    return {\n      ...p,\n      stats: {\n        total: st.total,\n        done: st.done,\n        open: st.total - st.done,\n        overdue: st.overdue,\n        dueToday: st.dueToday,\n        dueWeek: st.dueWeek,\n        completedThisWeek: st.completedThisWeek,\n        estimateLeft: st.estimateLeft,\n        estimatedOpen: st.estimatedOpen,\n        tracked: st.tracked,\n        lastActivity: st.lastActivity,\n        columns: columns\n          .filter((c) => c.projectId === p.id)\n          .map((c) => ({ id: c.id, name: c.name, color: c.color, isDone: c.isDone, hidden: c.hidden, count: st.byColumn.get(c.id) || 0 })),\n      },\n    };\n  });\n}\n\n/** Open tasks due within `days` (overdue included) across every active project, soonest first. */\nexport function dueSoon({ days = 7, limit = 12 } = {}) {\n  const until = localDate(new Date(Date.now() + days * 86400000)) + 'T23:59:59.999Z';\n  const rows = q(\n    `SELECT t.*, c.name AS column_name, p.id AS project_id, p.name AS project_name, p.icon AS project_icon, p.color AS project_color\n     FROM tasks t JOIN columns c ON c.id = t.column_id JOIN projects p ON p.id = c.project_id\n     WHERE t.archived = 0 AND p.archived = 0 AND c.is_done = 0 AND c.hidden = 0 AND t.due_at IS NOT NULL AND t.due_at <= ?\n     ORDER BY t.due_at LIMIT ?`\n  ).all(until, Math.min(Number(limit) || 12, 100));\n  return withSubtasks(rows).map((t, i) => ({\n    ...t,\n    columnName: rows[i].column_name,\n    project: { id: rows[i].project_id, name: rows[i].project_name, icon: rows[i].project_icon, color: rows[i].project_color },\n  }));\n}"
+        },
+        {
+          "path": "server/db.js",
+          "start": 1148,
+          "end": 1155,
+          "excerpt": "export function listTags() {\n  return q(\n    `SELECT g.id, g.name, g.color,\n       (SELECT COUNT(*) FROM task_tags tt JOIN tasks t ON t.id = tt.task_id WHERE tt.tag_id = g.id AND t.archived = 0) AS tasks,\n       (SELECT COUNT(*) FROM project_tags pt JOIN projects p ON p.id = pt.project_id WHERE pt.tag_id = g.id AND p.archived = 0) AS projects\n     FROM tags g ORDER BY g.name COLLATE NOCASE`\n  ).all().map((r) => ({ id: r.id, name: r.name, color: r.color, tasks: r.tasks, projects: r.projects }));\n}"
+        }
+      ]
+    },
+    {
+      "capability_id": "show_projects",
+      "inputs": {},
+      "steps": [
+        {
+          "id": "get_projects",
+          "method": "GET",
+          "path": "/api/projects",
+          "path_params": {},
+          "body": null,
+          "only_if_all_true": null
+        }
+      ],
+      "title": "Показать проекты и их показатели",
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "additionalProperties": false
+      },
+      "review_required": true,
+      "limitations": [
+        "Единица поля tracked не подтверждена.",
+        "Единица измерения tracked не установлена по прочитанным участкам."
+      ],
+      "evidence": [
+        {
+          "path": "server/index.js",
+          "start": 100,
+          "end": 104,
+          "excerpt": "app.patch('/api/tags/:id', async (req) => store.updateTag(id(req), req.body));\napp.delete('/api/tags/:id', async (req) => store.deleteTag(id(req)));\napp.get('/api/projects', async () => store.listProjects());\napp.post('/api/projects', async (req, reply) => reply.code(201).send(store.createProject(req.body)));\napp.get('/api/projects/:id/board', async (req) => store.getBoard(id(req)));"
+        },
+        {
+          "path": "server/db.js",
+          "start": 915,
+          "end": 954,
+          "excerpt": "export function listProjects({ includeArchived = true } = {}) {\n  const projects = q(`SELECT * FROM projects ${includeArchived ? '' : 'WHERE archived = 0'} ORDER BY archived, position`).all().map(mapProject);\n  const projectTags = tagsFor('project_tags', 'project_id', projects.map((p) => p.id));\n  for (const p of projects) p.tags = projectTags.get(p.id) || [];\n  const columns = listColumns();\n  const colById = new Map(columns.map((c) => [c.id, c]));\n  const tasks = q('SELECT column_id, due_at, due_has_time, completed_at, updated_at, estimate_minutes, time_spent FROM tasks WHERE archived = 0').all();\n  const today = localDate();\n  const nowIso = now();\n  const weekEnd = localDate(new Date(Date.now() + 7 * 86400000));\n  const weekAgo = new Date(Date.now() - 7 * 86400000).toISOString();\n\n  const stats = new Map(\n    projects.map((p) => [\n      p.id,\n      {\n        total: 0,\n        done: 0,\n        overdue: 0,\n        dueToday: 0,\n        dueWeek: 0,\n        completedThisWeek: 0,\n        estimateLeft: 0,\n        estimatedOpen: 0,\n        tracked: 0,\n        lastActivity: p.updatedAt,\n        byColumn: new Map(columns.filter((c) => c.projectId === p.id).map((c) => [c.id, 0])),\n      },\n    ])\n  );\n  for (const t of tasks) {\n    const col = colById.get(t.column_id);\n    const st = col && stats.get(col.projectId);\n    if (!st) continue;\n    st.total++;\n    st.tracked += t.time_spent || 0;\n    st.byColumn.set(col.id, (st.byColumn.get(col.id) || 0) + 1);\n    if (t.updated_at > st.lastActivity) st.lastActivity = t.updated_at;\n    if (!col.isDone && t.estimate_minutes) (st.estimateLeft += t.estimate_minutes), st.estimatedOpen++;\n    if (col.isDone) {"
+        },
+        {
+          "path": "server/db.js",
+          "start": 955,
+          "end": 985,
+          "excerpt": "      st.done++;\n      if (t.completed_at && t.completed_at >= weekAgo) st.completedThisWeek++;\n      continue;\n    }\n    const due = dueState(t, today, nowIso, weekEnd);\n    if (due === 'overdue') st.overdue++;\n    if (due === 'today') st.dueToday++;\n    if (due === 'overdue' || due === 'today' || due === 'week') st.dueWeek++;\n  }\n  return projects.map((p) => {\n    const st = stats.get(p.id);\n    return {\n      ...p,\n      stats: {\n        total: st.total,\n        done: st.done,\n        open: st.total - st.done,\n        overdue: st.overdue,\n        dueToday: st.dueToday,\n        dueWeek: st.dueWeek,\n        completedThisWeek: st.completedThisWeek,\n        estimateLeft: st.estimateLeft,\n        estimatedOpen: st.estimatedOpen,\n        tracked: st.tracked,\n        lastActivity: st.lastActivity,\n        columns: columns\n          .filter((c) => c.projectId === p.id)\n          .map((c) => ({ id: c.id, name: c.name, color: c.color, isDone: c.isDone, hidden: c.hidden, count: st.byColumn.get(c.id) || 0 })),\n      },\n    };\n  });"
+        }
+      ]
+    },
+    {
+      "capability_id": "show_project_board",
+      "inputs": {
+        "project_id": {
+          "type": "integer",
+          "description": "Идентификатор проекта."
+        }
+      },
+      "steps": [
+        {
+          "id": "get_project_board",
+          "method": "GET",
+          "path": "/api/projects/:id/board",
+          "path_params": {
+            "id": {
+              "kind": "input",
+              "name": "project_id"
+            }
+          },
+          "body": null,
+          "only_if_all_true": null
+        }
+      ],
+      "title": "Открыть доску проекта",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "project_id": {
+            "type": "integer",
+            "description": "Идентификатор проекта."
+          }
+        },
+        "required": [
+          "project_id"
+        ],
+        "additionalProperties": false
+      },
+      "review_required": true,
+      "limitations": [
+        "Полный состав обогащённых задач и поведение при отсутствии проекта не установлены.",
+        "Полные реализации getProject, listColumns и withSubtasks не прочитаны; точные поля колонок и обогащённых задач, а также ошибка для отсутствующего проекта не установлены."
+      ],
+      "evidence": [
+        {
+          "path": "server/index.js",
+          "start": 100,
+          "end": 104,
+          "excerpt": "app.patch('/api/tags/:id', async (req) => store.updateTag(id(req), req.body));\napp.delete('/api/tags/:id', async (req) => store.deleteTag(id(req)));\napp.get('/api/projects', async () => store.listProjects());\napp.post('/api/projects', async (req, reply) => reply.code(201).send(store.createProject(req.body)));\napp.get('/api/projects/:id/board', async (req) => store.getBoard(id(req)));"
+        },
+        {
+          "path": "server/db.js",
+          "start": 620,
+          "end": 627,
+          "excerpt": "export function getBoard(projectId = defaultProjectId()) {\n  const project = getProject(projectId);\n  const columns = listColumns(project.id);\n  const tasks = withSubtasks(\n    q('SELECT t.* FROM tasks t JOIN columns c ON c.id = t.column_id WHERE t.archived = 0 AND c.project_id = ? ORDER BY t.column_id, t.position').all(project.id)\n  );\n  return { project, columns, tasks, tags: listTags() };\n}"
+        },
+        {
+          "path": "server/db.js",
+          "start": 1148,
+          "end": 1154,
+          "excerpt": "export function listTags() {\n  return q(\n    `SELECT g.id, g.name, g.color,\n       (SELECT COUNT(*) FROM task_tags tt JOIN tasks t ON t.id = tt.task_id WHERE tt.tag_id = g.id AND t.archived = 0) AS tasks,\n       (SELECT COUNT(*) FROM project_tags pt JOIN projects p ON p.id = pt.project_id WHERE pt.tag_id = g.id AND p.archived = 0) AS projects\n     FROM tags g ORDER BY g.name COLLATE NOCASE`\n  ).all().map((r) => ({ id: r.id, name: r.name, color: r.color, tasks: r.tasks, projects: r.projects }));"
+        }
+      ]
+    },
+    {
+      "capability_id": "show_tasks",
+      "inputs": {},
+      "steps": [
+        {
+          "id": "get_tasks",
+          "method": "GET",
+          "path": "/api/tasks",
+          "path_params": {},
+          "body": null,
+          "only_if_all_true": null
+        }
+      ],
+      "title": "Показать список задач",
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "additionalProperties": false
+      },
+      "review_required": true,
+      "limitations": [
+        "Единица timeSpent и полный набор значений repeat не установлены в прочитанном коде.",
+        "Для некорректных dueWithinDays и limit нет явной доменной валидации; стабильный контракт ошибки не установлен."
+      ],
+      "evidence": [
+        {
+          "path": "server/index.js",
+          "start": 109,
+          "end": 121,
+          "excerpt": "app.get('/api/tasks', async (req) => {\n  const { project, column, q, tag, archived, dueWithinDays, overdue, limit } = req.query;\n  const projectId = project ? store.resolveProject(project).id : undefined;\n  return store.listTasks({\n    projectId,\n    columnId: column ? store.resolveColumn(column, projectId).id : undefined,\n    query: q,\n    tag,\n    archived: archived === 'all' ? 'all' : archived === 'true',\n    dueWithinDays: dueWithinDays != null ? Number(dueWithinDays) : undefined,\n    overdue: overdue === 'true',\n    limit,\n  });"
+        },
+        {
+          "path": "server/db.js",
+          "start": 639,
+          "end": 668,
+          "excerpt": "export function listTasks({ projectId, columnId, query, tag, archived = false, dueWithinDays, overdue, limit = 200 } = {}) {\n  const where = [];\n  const vals = [];\n  if (projectId != null) where.push('column_id IN (SELECT id FROM columns WHERE project_id = ?)'), vals.push(Number(projectId));\n  if (archived !== 'all') where.push('archived = ?'), vals.push(archived ? 1 : 0);\n  if (columnId != null) where.push('column_id = ?'), vals.push(Number(columnId));\n  if (query) {\n    where.push(\n      `(title LIKE ? OR description LIKE ? OR note LIKE ? OR EXISTS (SELECT 1 FROM subtasks s WHERE s.task_id = tasks.id AND s.title LIKE ?)\n        OR EXISTS (SELECT 1 FROM task_tags tt JOIN tags g ON g.id = tt.tag_id WHERE tt.task_id = tasks.id AND g.name LIKE ?))`\n    );\n    const like = `%${query}%`;\n    vals.push(like, like, like, like, like);\n  }\n  if (tag) {\n    where.push('EXISTS (SELECT 1 FROM task_tags tt JOIN tags g ON g.id = tt.tag_id WHERE tt.task_id = tasks.id AND g.name = ?)');\n    vals.push(tagName(tag));\n  }\n  if (dueWithinDays != null || overdue) {\n    where.push('due_at IS NOT NULL');\n    where.push('column_id NOT IN (SELECT id FROM columns WHERE is_done = 1)');\n    if (dueWithinDays != null) {\n      const until = new Date(Date.now() + Number(dueWithinDays) * 86400000).toISOString();\n      where.push('due_at <= ?'), vals.push(until);\n    }\n    if (overdue) where.push('((due_has_time = 0 AND due_at < ?) OR (due_has_time = 1 AND due_at < ?))'), vals.push(localDate(), now());\n  }\n  const order = archived === true ? 'archived_at DESC' : dueWithinDays != null || overdue ? 'due_at, position' : 'column_id, position';\n  const sql = `SELECT * FROM tasks ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY ${order} LIMIT ?`;\n  return withSubtasks(q(sql).all(...vals, Math.min(Number(limit) || 200, 1000)));"
+        },
+        {
+          "path": "server/db.js",
+          "start": 364,
+          "end": 402,
+          "excerpt": "function mapTask(r, subtasks = [], tags = []) {\n  return (\n    r && {\n      id: r.id,\n      columnId: r.column_id,\n      title: r.title,\n      description: r.description,\n      note: r.note,\n      priority: r.priority,\n      startAt: r.start_at ?? null,\n      estimateMinutes: r.estimate_minutes ?? null,\n      repeat: r.repeat ?? null,\n      dueAt: r.due_at,\n      dueHasTime: !!r.due_has_time,\n      timeSpent: r.time_spent,\n      timerStartedAt: r.timer_started_at,\n      position: r.position,\n      archived: !!r.archived,\n      archivedAt: r.archived_at,\n      completedAt: r.completed_at,\n      createdAt: r.created_at,\n      updatedAt: r.updated_at,\n      subtasks,\n      tags,\n    }\n  );\n}\n\nfunction withSubtasks(rows) {\n  if (!rows.length) return [];\n  const ids = rows.map((r) => r.id);\n  const subs = q(`SELECT * FROM subtasks WHERE task_id IN (SELECT value FROM json_each(?)) ORDER BY position`).all(JSON.stringify(ids));\n  const byTask = new Map();\n  for (const s of subs) {\n    if (!byTask.has(s.task_id)) byTask.set(s.task_id, []);\n    byTask.get(s.task_id).push(mapSubtask(s));\n  }\n  const tags = tagsFor('task_tags', 'task_id', ids);\n  return rows.map((r) => mapTask(r, byTask.get(r.id) || [], tags.get(r.id) || []));"
+        }
+      ]
+    },
+    {
+      "capability_id": "show_task",
+      "inputs": {
+        "task_id": {
+          "type": "integer",
+          "description": "Идентификатор задачи."
+        }
+      },
+      "steps": [
+        {
+          "id": "get_task",
+          "method": "GET",
+          "path": "/api/tasks/:id",
+          "path_params": {
+            "id": {
+              "kind": "input",
+              "name": "task_id"
+            }
+          },
+          "body": null,
+          "only_if_all_true": null
+        }
+      ],
+      "title": "Показать подробности задачи",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "task_id": {
+            "type": "integer",
+            "description": "Идентификатор задачи."
+          }
+        },
+        "required": [
+          "task_id"
+        ],
+        "additionalProperties": false
+      },
+      "review_required": true,
+      "limitations": [
+        "Единица timeSpent и полный набор значений repeat не установлены в прочитанном коде."
+      ],
+      "evidence": [
+        {
+          "path": "server/index.js",
+          "start": 123,
+          "end": 123,
+          "excerpt": "app.get('/api/tasks/:id', async (req) => store.getTask(id(req)));"
+        },
+        {
+          "path": "server/db.js",
+          "start": 629,
+          "end": 632,
+          "excerpt": "export function getTask(id) {\n  const row = q('SELECT * FROM tasks WHERE id = ?').get(Number(id));\n  if (!row) throw new AppError(404, `Task ${id} not found`);\n  return withSubtasks([row])[0];"
+        },
+        {
+          "path": "server/db.js",
+          "start": 364,
+          "end": 402,
+          "excerpt": "function mapTask(r, subtasks = [], tags = []) {\n  return (\n    r && {\n      id: r.id,\n      columnId: r.column_id,\n      title: r.title,\n      description: r.description,\n      note: r.note,\n      priority: r.priority,\n      startAt: r.start_at ?? null,\n      estimateMinutes: r.estimate_minutes ?? null,\n      repeat: r.repeat ?? null,\n      dueAt: r.due_at,\n      dueHasTime: !!r.due_has_time,\n      timeSpent: r.time_spent,\n      timerStartedAt: r.timer_started_at,\n      position: r.position,\n      archived: !!r.archived,\n      archivedAt: r.archived_at,\n      completedAt: r.completed_at,\n      createdAt: r.created_at,\n      updatedAt: r.updated_at,\n      subtasks,\n      tags,\n    }\n  );\n}\n\nfunction withSubtasks(rows) {\n  if (!rows.length) return [];\n  const ids = rows.map((r) => r.id);\n  const subs = q(`SELECT * FROM subtasks WHERE task_id IN (SELECT value FROM json_each(?)) ORDER BY position`).all(JSON.stringify(ids));\n  const byTask = new Map();\n  for (const s of subs) {\n    if (!byTask.has(s.task_id)) byTask.set(s.task_id, []);\n    byTask.get(s.task_id).push(mapSubtask(s));\n  }\n  const tags = tagsFor('task_tags', 'task_id', ids);\n  return rows.map((r) => mapTask(r, byTask.get(r.id) || [], tags.get(r.id) || []));"
+        }
+      ]
+    },
+    {
+      "capability_id": "show_timeline",
+      "inputs": {},
+      "steps": [
+        {
+          "id": "get_timeline",
+          "method": "GET",
+          "path": "/api/timeline",
+          "path_params": {},
+          "body": null,
+          "only_if_all_true": null
+        }
+      ],
+      "title": "Показать временную шкалу",
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "additionalProperties": false
+      },
+      "review_required": true,
+      "limitations": [
+        "Точный формат всех временных полей ответа не подтверждён.",
+        "Единицы timeSpent и точный формат всех временных полей не установлены по прочитанным преобразователям ответа."
+      ],
+      "evidence": [
+        {
+          "path": "server/index.js",
+          "start": 96,
+          "end": 99,
+          "excerpt": "app.get('/api/home', async () => ({ projects: store.listProjects(), dueSoon: store.dueSoon({ days: 7, limit: 12 }), tags: store.listTags() }));\n\napp.get('/api/tags', async () => store.listTags());\napp.get('/api/timeline', async () => store.timeline());"
+        },
+        {
+          "path": "server/db.js",
+          "start": 481,
+          "end": 504,
+          "excerpt": "export function timeline() {\n  const projects = q('SELECT * FROM projects WHERE archived = 0 ORDER BY position').all().map(mapProject);\n  const projectTags = tagsFor('project_tags', 'project_id', projects.map((p) => p.id));\n  const columns = listColumns().filter((c) => !c.hidden);\n  const since = new Date(Date.now() - 60 * 86400000).toISOString();\n  const rows = q(\n    `SELECT t.* FROM tasks t JOIN columns c ON c.id = t.column_id\n     WHERE t.archived = 0 AND c.hidden = 0 AND t.due_at IS NOT NULL AND (c.is_done = 0 OR t.completed_at IS NULL OR t.completed_at >= ?)\n     ORDER BY t.due_at`\n  ).all(since);\n  const undated = q(\n    `SELECT c.project_id AS pid, COUNT(*) AS n FROM tasks t JOIN columns c ON c.id = t.column_id\n     WHERE t.archived = 0 AND c.hidden = 0 AND c.is_done = 0 AND t.due_at IS NULL GROUP BY c.project_id`\n  ).all();\n  const tasks = withSubtasks(rows);\n  return {\n    projects: projects.map((p) => ({\n      ...p,\n      tags: projectTags.get(p.id) || [],\n      columns: columns.filter((c) => c.projectId === p.id),\n      undated: undated.find((u) => u.pid === p.id)?.n ?? 0,\n    })),\n    tasks,\n  };"
+        },
+        {
+          "path": "server/db.js",
+          "start": 364,
+          "end": 403,
+          "excerpt": "function mapTask(r, subtasks = [], tags = []) {\n  return (\n    r && {\n      id: r.id,\n      columnId: r.column_id,\n      title: r.title,\n      description: r.description,\n      note: r.note,\n      priority: r.priority,\n      startAt: r.start_at ?? null,\n      estimateMinutes: r.estimate_minutes ?? null,\n      repeat: r.repeat ?? null,\n      dueAt: r.due_at,\n      dueHasTime: !!r.due_has_time,\n      timeSpent: r.time_spent,\n      timerStartedAt: r.timer_started_at,\n      position: r.position,\n      archived: !!r.archived,\n      archivedAt: r.archived_at,\n      completedAt: r.completed_at,\n      createdAt: r.created_at,\n      updatedAt: r.updated_at,\n      subtasks,\n      tags,\n    }\n  );\n}\n\nfunction withSubtasks(rows) {\n  if (!rows.length) return [];\n  const ids = rows.map((r) => r.id);\n  const subs = q(`SELECT * FROM subtasks WHERE task_id IN (SELECT value FROM json_each(?)) ORDER BY position`).all(JSON.stringify(ids));\n  const byTask = new Map();\n  for (const s of subs) {\n    if (!byTask.has(s.task_id)) byTask.set(s.task_id, []);\n    byTask.get(s.task_id).push(mapSubtask(s));\n  }\n  const tags = tagsFor('task_tags', 'task_id', ids);\n  return rows.map((r) => mapTask(r, byTask.get(r.id) || [], tags.get(r.id) || []));\n}"
+        }
+      ]
+    },
+    {
+      "capability_id": "create_project",
+      "inputs": {
+        "name": {
+          "type": "string",
+          "description": "Непустое название проекта, до 80 символов."
+        }
+      },
+      "steps": [
+        {
+          "id": "create_project",
+          "method": "POST",
+          "path": "/api/projects",
+          "path_params": {},
+          "body": {
+            "name": {
+              "kind": "input",
+              "name": "name"
+            }
+          },
+          "only_if_all_true": null
+        }
+      ],
+      "title": "Создать проект",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "Непустое название проекта, до 80 символов."
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "additionalProperties": false
+      },
+      "review_required": true,
+      "limitations": [
+        "Состав стандартных колонок не установлен.",
+        "Состав стандартных колонок и полная реализация getProject не были прочитаны.",
+        "Точная нормализация текстовых полей функцией cleanText и полный состав возвращаемого getProject объекта не установлены."
+      ],
+      "evidence": [
+        {
+          "path": "server/index.js",
+          "start": 100,
+          "end": 104,
+          "excerpt": "app.patch('/api/tags/:id', async (req) => store.updateTag(id(req), req.body));\napp.delete('/api/tags/:id', async (req) => store.deleteTag(id(req)));\napp.get('/api/projects', async () => store.listProjects());\napp.post('/api/projects', async (req, reply) => reply.code(201).send(store.createProject(req.body)));\napp.get('/api/projects/:id/board', async (req) => store.getBoard(id(req)));"
+        },
+        {
+          "path": "server/db.js",
+          "start": 1004,
+          "end": 1027,
+          "excerpt": "export function createProject({ name, icon = '📋', color = 'blue', description = '', priority = 'none', hourlyRate, currency = 'USD', tags = [], copyColumnsFrom } = {}) {\n  return tx(() => {\n    const { m } = q('SELECT COALESCE(MAX(position), 0) AS m FROM projects').get();\n    if (!PRIORITIES.includes(priority)) throw new AppError(400, `priority must be one of ${PRIORITIES.join(', ')}`);\n    const id = Number(\n      q('INSERT INTO projects (name, icon, color, description, priority, hourly_rate, currency, position) VALUES (?, ?, ?, ?, ?, ?, ?, ?)').run(\n        cleanText(name, 'name', { max: 80, required: true }),\n        cleanText(icon, 'icon', { max: 16, required: true }),\n        COLORS.includes(color) ? color : 'blue',\n        cleanText(description, 'description', { max: 280 }),\n        priority,\n        cleanRate(hourlyRate),\n        cleanCurrency(currency),\n        m + 1024\n      ).lastInsertRowid\n    );\n    const template =\n      copyColumnsFrom != null ? listColumns(getProject(copyColumnsFrom).id).map((c) => [c.name, c.color, c.isDone ? 1 : 0, c.hidden ? 1 : 0]) : DEFAULT_COLUMNS.map((c) => [...c, 0]);\n    template.forEach(([colName, colColor, isDone, hidden], i) =>\n      q('INSERT INTO columns (project_id, name, color, position, is_done, hidden) VALUES (?, ?, ?, ?, ?, ?)').run(id, colName, colColor, (i + 1) * 1024, isDone, hidden)\n    );\n    if (tags?.length) setTags('project_tags', 'project_id', id, tags);\n    return getProject(id);\n  });"
+        },
+        {
+          "path": "server/db.js",
+          "start": 447,
+          "end": 458,
+          "excerpt": "function cleanRate(v) {\n  if (v == null || v === '') return null;\n  const n = Number(v);\n  if (!Number.isFinite(n) || n < 0 || n > 100000) throw new AppError(400, 'The hourly rate must be a number between 0 and 100,000');\n  return n || null;\n}\n\nfunction cleanCurrency(v) {\n  const c = String(v ?? '').trim().toUpperCase();\n  if (!/^[A-Z]{3}$/.test(c)) throw new AppError(400, 'Currency must be a 3-letter code like USD, EUR or INR');\n  return c;\n}"
+        }
+      ]
+    },
+    {
+      "capability_id": "create_task",
+      "inputs": {
+        "column_id": {
+          "type": "integer",
+          "description": "Идентификатор колонки назначения."
+        },
+        "title": {
+          "type": "string",
+          "description": "Непустое название задачи, до 500 символов."
+        }
+      },
+      "steps": [
+        {
+          "id": "create_task",
+          "method": "POST",
+          "path": "/api/tasks",
+          "path_params": {},
+          "body": {
+            "columnId": {
+              "kind": "input",
+              "name": "column_id"
+            },
+            "title": {
+              "kind": "input",
+              "name": "title"
+            }
+          },
+          "only_if_all_true": null
+        }
+      ],
+      "title": "Создать задачу в колонке",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "column_id": {
+            "type": "integer",
+            "description": "Идентификатор колонки назначения."
+          },
+          "title": {
+            "type": "string",
+            "description": "Непустое название задачи, до 500 символов."
+          }
+        },
+        "required": [
+          "column_id",
+          "title"
+        ],
+        "additionalProperties": false
+      },
+      "review_required": true,
+      "limitations": [
+        "Точное числовое ограничение оценки в минутах и ограничения длины и количества тегов не установлены по прочитанным фрагментам.",
+        "Полный набор синонимов repeat приведён в shared/repeat.js; здесь перечислены основные значения.",
+        "Правило выбора проекта по умолчанию не установлено."
+      ],
+      "evidence": [
+        {
+          "path": "server/index.js",
+          "start": 123,
+          "end": 128,
+          "excerpt": "app.get('/api/tasks/:id', async (req) => store.getTask(id(req)));\napp.post('/api/tasks', async (req, reply) => reply.code(201).send(store.createTask(req.body)));\napp.patch('/api/tasks/:id', async (req) => store.updateTask(id(req), req.body));\napp.delete('/api/tasks/:id', async (req) => store.deleteTask(id(req)));\napp.post('/api/tasks/:id/move', async (req) => store.moveTask(id(req), req.body));\napp.post('/api/tasks/:id/complete', async (req) => store.completeTask(id(req)));"
+        },
+        {
+          "path": "server/db.js",
+          "start": 671,
+          "end": 710,
+          "excerpt": "function defaultColumnId(projectId = defaultProjectId()) {\n  const c =\n    q('SELECT id FROM columns WHERE project_id = ? AND hidden = 0 AND is_done = 0 ORDER BY position LIMIT 1').get(projectId) ||\n    q('SELECT id FROM columns WHERE project_id = ? AND hidden = 0 ORDER BY position LIMIT 1').get(projectId);\n  if (!c) throw new AppError(400, 'No visible column to add the task to');\n  return c.id;\n}\n\nexport function createTask({ title, description, note, projectId, columnId, priority = 'none', startAt, dueAt, estimateMinutes, repeat, subtasks = [], tags = [], placement = 'bottom' } = {}) {\n  return tx(() => {\n    const colId = columnId != null ? getColumn(columnId).id : defaultColumnId(projectId != null ? getProject(projectId).id : defaultProjectId());\n    if (!PRIORITIES.includes(priority)) throw new AppError(400, `priority must be one of ${PRIORITIES.join(', ')}`);\n    const [due, dueHasTime] = parseDue(dueAt);\n    const start = parseStart(startAt);\n    checkSpan(start, due);\n    const edge =\n      placement === 'top'\n        ? q('SELECT COALESCE(MIN(position), 1024) - 1024 AS p FROM tasks WHERE column_id = ? AND archived = 0').get(colId).p\n        : q('SELECT COALESCE(MAX(position), 0) + 1024 AS p FROM tasks WHERE column_id = ? AND archived = 0').get(colId).p;\n    const isDone = getColumn(colId).isDone;\n    const id = Number(\n      q('INSERT INTO tasks (column_id, title, description, note, priority, start_at, due_at, due_has_time, estimate_minutes, repeat, position, completed_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)').run(\n        colId,\n        cleanText(title, 'title', { max: 500, required: true }),\n        cleanText(description, 'description'),\n        cleanText(note, 'note'),\n        priority,\n        start,\n        due,\n        dueHasTime,\n        cleanEstimate(estimateMinutes),\n        cleanRepeat(repeat),\n        edge,\n        isDone ? now() : null\n      ).lastInsertRowid\n    );\n    subtasks.filter((s) => String(s).trim()).forEach((s, i) => q('INSERT INTO subtasks (task_id, title, position) VALUES (?, ?, ?)').run(id, cleanText(s, 'subtask', { max: 500, required: true }), (i + 1) * 1024));\n    if (tags?.length) setTags('task_tags', 'task_id', id, tags);\n    return getTask(id);\n  });"
+        },
+        {
+          "path": "server/db.js",
+          "start": 407,
+          "end": 444,
+          "excerpt": "function cleanText(v, field, { max = 20000, required = false } = {}) {\n  if (v == null) {\n    if (required) throw new AppError(400, `${field} is required`);\n    return '';\n  }\n  const s = String(v);\n  if (required && !s.trim()) throw new AppError(400, `${field} cannot be empty`);\n  if (s.length > max) throw new AppError(400, `${field} is too long (max ${max})`);\n  return required ? s.trim() : s;\n}\n\n/** Accepts 'YYYY-MM-DD' (date only) or any ISO datetime. Returns [stored, hasTime]. */\nexport function parseDue(v) {\n  if (v == null || v === '') return [null, 0];\n  const s = String(v).trim();\n  if (/^\\d{4}-\\d{2}-\\d{2}$/.test(s)) {\n    if (Number.isNaN(Date.parse(s))) throw new AppError(400, `Invalid due date: ${s}`);\n    return [s, 0];\n  }\n  const t = Date.parse(s);\n  if (Number.isNaN(t)) throw new AppError(400, `Invalid due date: ${s} (use YYYY-MM-DD or an ISO datetime)`);\n  return [new Date(t).toISOString(), 1];\n}\n\n/** Estimates are whole minutes, up to 60 working days. null or 0 clears it. */\nfunction cleanEstimate(v) {\n  if (v == null || v === '' || v === 0) return null;\n  const n = Math.round(Number(v));\n  if (!Number.isFinite(n) || n < 0) throw new AppError(400, 'An estimate must be a number of minutes');\n  if (n > MAX_ESTIMATE) throw new AppError(400, 'That estimate is too large (the limit is 60 working days)');\n  return n || null;\n}\n\n/** A REPEATS key, or null for no repeat. */\nfunction cleanRepeat(v) {\n  const r = parseRepeat(v);\n  if (r == null) throw new AppError(400, `repeat must be one of ${Object.keys(REPEATS).join(', ')} (or \"\" for none)`);\n  return r || null;"
+        }
+      ]
+    },
+    {
+      "capability_id": "rename_task",
+      "inputs": {
+        "task_id": {
+          "type": "integer",
+          "description": "Идентификатор задачи."
+        },
+        "title": {
+          "type": "string",
+          "description": "Новое непустое название, до 500 символов."
+        }
+      },
+      "steps": [
+        {
+          "id": "rename",
+          "method": "PATCH",
+          "path": "/api/tasks/:id",
+          "path_params": {
+            "id": {
+              "kind": "input",
+              "name": "task_id"
+            }
+          },
+          "body": {
+            "title": {
+              "kind": "input",
+              "name": "title"
+            }
+          },
+          "only_if_all_true": null
+        }
+      ],
+      "title": "Переименовать задачу",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "task_id": {
+            "type": "integer",
+            "description": "Идентификатор задачи."
+          },
+          "title": {
+            "type": "string",
+            "description": "Новое непустое название, до 500 символов."
+          }
+        },
+        "required": [
+          "task_id",
+          "title"
+        ],
+        "additionalProperties": false
+      },
+      "review_required": true,
+      "limitations": [
+        "Точные числовые ограничения оценки и тегов не установлены по прочитанным фрагментам.",
+        "Коды ошибок для отсутствующей задачи или колонки и полная форма ошибок не установлены."
+      ],
+      "evidence": [
+        {
+          "path": "server/index.js",
+          "start": 123,
+          "end": 128,
+          "excerpt": "app.get('/api/tasks/:id', async (req) => store.getTask(id(req)));\napp.post('/api/tasks', async (req, reply) => reply.code(201).send(store.createTask(req.body)));\napp.patch('/api/tasks/:id', async (req) => store.updateTask(id(req), req.body));\napp.delete('/api/tasks/:id', async (req) => store.deleteTask(id(req)));\napp.post('/api/tasks/:id/move', async (req) => store.moveTask(id(req), req.body));\napp.post('/api/tasks/:id/complete', async (req) => store.completeTask(id(req)));"
+        },
+        {
+          "path": "server/db.js",
+          "start": 713,
+          "end": 749,
+          "excerpt": "export function updateTask(id, patch = {}) {\n  return tx(() => {\n    const task = getTask(id);\n    const sets = [];\n    const vals = [];\n    if (patch.title !== undefined) sets.push('title = ?'), vals.push(cleanText(patch.title, 'title', { max: 500, required: true }));\n    if (patch.description !== undefined) sets.push('description = ?'), vals.push(cleanText(patch.description, 'description'));\n    if (patch.note !== undefined) sets.push('note = ?'), vals.push(cleanText(patch.note, 'note'));\n    if (patch.priority !== undefined) {\n      if (!PRIORITIES.includes(patch.priority)) throw new AppError(400, `priority must be one of ${PRIORITIES.join(', ')}`);\n      sets.push('priority = ?'), vals.push(patch.priority);\n    }\n    if (patch.dueAt !== undefined) {\n      const [due, hasTime] = parseDue(patch.dueAt);\n      sets.push('due_at = ?', 'due_has_time = ?'), vals.push(due, hasTime);\n    }\n    if (patch.startAt !== undefined) sets.push('start_at = ?'), vals.push(parseStart(patch.startAt));\n    if (patch.estimateMinutes !== undefined) sets.push('estimate_minutes = ?'), vals.push(cleanEstimate(patch.estimateMinutes));\n    if (patch.repeat !== undefined) sets.push('repeat = ?'), vals.push(cleanRepeat(patch.repeat));\n    if (patch.startAt !== undefined || patch.dueAt !== undefined) {\n      checkSpan(patch.startAt !== undefined ? parseStart(patch.startAt) : task.startAt, patch.dueAt !== undefined ? parseDue(patch.dueAt)[0] : task.dueAt);\n    }\n    if (patch.timeSpent !== undefined) sets.push('time_spent = ?'), vals.push(Math.max(0, Math.round(Number(patch.timeSpent) || 0)));\n    if (patch.archived !== undefined) {\n      sets.push('archived = ?', 'archived_at = ?'), vals.push(patch.archived ? 1 : 0, patch.archived ? now() : null);\n      if (!patch.archived) {\n        // restore to the bottom of its column (or the default column if that one is hidden)\n        const col = getColumn(task.columnId);\n        const colId = col.hidden ? defaultColumnId(col.projectId) : col.id;\n        const { p } = q('SELECT COALESCE(MAX(position), 0) + 1024 AS p FROM tasks WHERE column_id = ? AND archived = 0').get(colId);\n        sets.push('column_id = ?', 'position = ?'), vals.push(colId, p);\n      }\n    }\n    if (patch.tags !== undefined) {\n      setTags('task_tags', 'task_id', task.id, patch.tags);\n      if (!sets.length) sets.push('updated_at = ?'), vals.push(now());\n    }"
+        },
+        {
+          "path": "server/db.js",
+          "start": 750,
+          "end": 767,
+          "excerpt": "    if (sets.length) {\n      if (!sets.includes('updated_at = ?')) sets.push('updated_at = ?'), vals.push(now());\n      q(`UPDATE tasks SET ${sets.join(', ')} WHERE id = ?`).run(...vals, task.id);\n    }\n    if (patch.columnId !== undefined && patch.columnId !== task.columnId) moveTask(task.id, { columnId: patch.columnId });\n    return getTask(task.id);\n  });\n}\n\n/**\n * Where a task lands when it moves to another project: the column with the same name,\n * else the first visible column of the same kind (done or not), else the first column.\n */\nexport function columnForMove(task, projectId) {\n  const from = getColumn(task.columnId);\n  const cols = listColumns(getProject(projectId).id);\n  if (!cols.length) throw new AppError(400, 'That project has no columns to move the task into.');\n  return cols.find((c) => norm(c.name) === norm(from.name)) || cols.find((c) => !c.hidden && c.isDone === from.isDone) || cols[0];"
+        }
+      ]
+    },
+    {
+      "capability_id": "set_task_priority",
+      "inputs": {
+        "task_id": {
+          "type": "integer",
+          "description": "Идентификатор задачи."
+        },
+        "priority": {
+          "type": "string",
+          "description": "Приоритет: none, low, medium, high или urgent."
+        }
+      },
+      "steps": [
+        {
+          "id": "set_priority",
+          "method": "PATCH",
+          "path": "/api/tasks/:id",
+          "path_params": {
+            "id": {
+              "kind": "input",
+              "name": "task_id"
+            }
+          },
+          "body": {
+            "priority": {
+              "kind": "input",
+              "name": "priority"
+            }
+          },
+          "only_if_all_true": null
+        }
+      ],
+      "title": "Задать приоритет задачи",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "task_id": {
+            "type": "integer",
+            "description": "Идентификатор задачи."
+          },
+          "priority": {
+            "type": "string",
+            "description": "Приоритет: none, low, medium, high или urgent."
+          }
+        },
+        "required": [
+          "task_id",
+          "priority"
+        ],
+        "additionalProperties": false
+      },
+      "review_required": true,
+      "limitations": [
+        "Точные числовые ограничения оценки и тегов не установлены по прочитанным фрагментам.",
+        "Коды ошибок для отсутствующей задачи или колонки и полная форма ошибок не установлены."
+      ],
+      "evidence": [
+        {
+          "path": "server/index.js",
+          "start": 123,
+          "end": 128,
+          "excerpt": "app.get('/api/tasks/:id', async (req) => store.getTask(id(req)));\napp.post('/api/tasks', async (req, reply) => reply.code(201).send(store.createTask(req.body)));\napp.patch('/api/tasks/:id', async (req) => store.updateTask(id(req), req.body));\napp.delete('/api/tasks/:id', async (req) => store.deleteTask(id(req)));\napp.post('/api/tasks/:id/move', async (req) => store.moveTask(id(req), req.body));\napp.post('/api/tasks/:id/complete', async (req) => store.completeTask(id(req)));"
+        },
+        {
+          "path": "server/db.js",
+          "start": 713,
+          "end": 749,
+          "excerpt": "export function updateTask(id, patch = {}) {\n  return tx(() => {\n    const task = getTask(id);\n    const sets = [];\n    const vals = [];\n    if (patch.title !== undefined) sets.push('title = ?'), vals.push(cleanText(patch.title, 'title', { max: 500, required: true }));\n    if (patch.description !== undefined) sets.push('description = ?'), vals.push(cleanText(patch.description, 'description'));\n    if (patch.note !== undefined) sets.push('note = ?'), vals.push(cleanText(patch.note, 'note'));\n    if (patch.priority !== undefined) {\n      if (!PRIORITIES.includes(patch.priority)) throw new AppError(400, `priority must be one of ${PRIORITIES.join(', ')}`);\n      sets.push('priority = ?'), vals.push(patch.priority);\n    }\n    if (patch.dueAt !== undefined) {\n      const [due, hasTime] = parseDue(patch.dueAt);\n      sets.push('due_at = ?', 'due_has_time = ?'), vals.push(due, hasTime);\n    }\n    if (patch.startAt !== undefined) sets.push('start_at = ?'), vals.push(parseStart(patch.startAt));\n    if (patch.estimateMinutes !== undefined) sets.push('estimate_minutes = ?'), vals.push(cleanEstimate(patch.estimateMinutes));\n    if (patch.repeat !== undefined) sets.push('repeat = ?'), vals.push(cleanRepeat(patch.repeat));\n    if (patch.startAt !== undefined || patch.dueAt !== undefined) {\n      checkSpan(patch.startAt !== undefined ? parseStart(patch.startAt) : task.startAt, patch.dueAt !== undefined ? parseDue(patch.dueAt)[0] : task.dueAt);\n    }\n    if (patch.timeSpent !== undefined) sets.push('time_spent = ?'), vals.push(Math.max(0, Math.round(Number(patch.timeSpent) || 0)));\n    if (patch.archived !== undefined) {\n      sets.push('archived = ?', 'archived_at = ?'), vals.push(patch.archived ? 1 : 0, patch.archived ? now() : null);\n      if (!patch.archived) {\n        // restore to the bottom of its column (or the default column if that one is hidden)\n        const col = getColumn(task.columnId);\n        const colId = col.hidden ? defaultColumnId(col.projectId) : col.id;\n        const { p } = q('SELECT COALESCE(MAX(position), 0) + 1024 AS p FROM tasks WHERE column_id = ? AND archived = 0').get(colId);\n        sets.push('column_id = ?', 'position = ?'), vals.push(colId, p);\n      }\n    }\n    if (patch.tags !== undefined) {\n      setTags('task_tags', 'task_id', task.id, patch.tags);\n      if (!sets.length) sets.push('updated_at = ?'), vals.push(now());\n    }"
+        },
+        {
+          "path": "server/db.js",
+          "start": 750,
+          "end": 767,
+          "excerpt": "    if (sets.length) {\n      if (!sets.includes('updated_at = ?')) sets.push('updated_at = ?'), vals.push(now());\n      q(`UPDATE tasks SET ${sets.join(', ')} WHERE id = ?`).run(...vals, task.id);\n    }\n    if (patch.columnId !== undefined && patch.columnId !== task.columnId) moveTask(task.id, { columnId: patch.columnId });\n    return getTask(task.id);\n  });\n}\n\n/**\n * Where a task lands when it moves to another project: the column with the same name,\n * else the first visible column of the same kind (done or not), else the first column.\n */\nexport function columnForMove(task, projectId) {\n  const from = getColumn(task.columnId);\n  const cols = listColumns(getProject(projectId).id);\n  if (!cols.length) throw new AppError(400, 'That project has no columns to move the task into.');\n  return cols.find((c) => norm(c.name) === norm(from.name)) || cols.find((c) => !c.hidden && c.isDone === from.isDone) || cols[0];"
+        }
+      ]
+    },
+    {
+      "capability_id": "set_task_dates",
+      "inputs": {
+        "task_id": {
+          "type": "integer",
+          "description": "Идентификатор задачи."
+        },
+        "start_at": {
+          "type": "string",
+          "description": "Начало YYYY-MM-DD; пустая строка очищает дату."
+        },
+        "due_at": {
+          "type": "string",
+          "description": "Срок YYYY-MM-DD либо ISO с временем; пустая строка очищает срок."
+        }
+      },
+      "steps": [
+        {
+          "id": "set_dates",
+          "method": "PATCH",
+          "path": "/api/tasks/:id",
+          "path_params": {
+            "id": {
+              "kind": "input",
+              "name": "task_id"
+            }
+          },
+          "body": {
+            "startAt": {
+              "kind": "input",
+              "name": "start_at"
+            },
+            "dueAt": {
+              "kind": "input",
+              "name": "due_at"
+            }
+          },
+          "only_if_all_true": null
+        }
+      ],
+      "title": "Задать период выполнения задачи",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "task_id": {
+            "type": "integer",
+            "description": "Идентификатор задачи."
+          },
+          "start_at": {
+            "type": "string",
+            "description": "Начало YYYY-MM-DD; пустая строка очищает дату."
+          },
+          "due_at": {
+            "type": "string",
+            "description": "Срок YYYY-MM-DD либо ISO с временем; пустая строка очищает срок."
+          }
+        },
+        "required": [
+          "task_id",
+          "start_at",
+          "due_at"
+        ],
+        "additionalProperties": false
+      },
+      "review_required": true,
+      "limitations": [
+        "Точные числовые ограничения оценки и тегов не установлены по прочитанным фрагментам.",
+        "Коды ошибок для отсутствующей задачи или колонки и полная форма ошибок не установлены."
+      ],
+      "evidence": [
+        {
+          "path": "server/index.js",
+          "start": 123,
+          "end": 128,
+          "excerpt": "app.get('/api/tasks/:id', async (req) => store.getTask(id(req)));\napp.post('/api/tasks', async (req, reply) => reply.code(201).send(store.createTask(req.body)));\napp.patch('/api/tasks/:id', async (req) => store.updateTask(id(req), req.body));\napp.delete('/api/tasks/:id', async (req) => store.deleteTask(id(req)));\napp.post('/api/tasks/:id/move', async (req) => store.moveTask(id(req), req.body));\napp.post('/api/tasks/:id/complete', async (req) => store.completeTask(id(req)));"
+        },
+        {
+          "path": "server/db.js",
+          "start": 713,
+          "end": 749,
+          "excerpt": "export function updateTask(id, patch = {}) {\n  return tx(() => {\n    const task = getTask(id);\n    const sets = [];\n    const vals = [];\n    if (patch.title !== undefined) sets.push('title = ?'), vals.push(cleanText(patch.title, 'title', { max: 500, required: true }));\n    if (patch.description !== undefined) sets.push('description = ?'), vals.push(cleanText(patch.description, 'description'));\n    if (patch.note !== undefined) sets.push('note = ?'), vals.push(cleanText(patch.note, 'note'));\n    if (patch.priority !== undefined) {\n      if (!PRIORITIES.includes(patch.priority)) throw new AppError(400, `priority must be one of ${PRIORITIES.join(', ')}`);\n      sets.push('priority = ?'), vals.push(patch.priority);\n    }\n    if (patch.dueAt !== undefined) {\n      const [due, hasTime] = parseDue(patch.dueAt);\n      sets.push('due_at = ?', 'due_has_time = ?'), vals.push(due, hasTime);\n    }\n    if (patch.startAt !== undefined) sets.push('start_at = ?'), vals.push(parseStart(patch.startAt));\n    if (patch.estimateMinutes !== undefined) sets.push('estimate_minutes = ?'), vals.push(cleanEstimate(patch.estimateMinutes));\n    if (patch.repeat !== undefined) sets.push('repeat = ?'), vals.push(cleanRepeat(patch.repeat));\n    if (patch.startAt !== undefined || patch.dueAt !== undefined) {\n      checkSpan(patch.startAt !== undefined ? parseStart(patch.startAt) : task.startAt, patch.dueAt !== undefined ? parseDue(patch.dueAt)[0] : task.dueAt);\n    }\n    if (patch.timeSpent !== undefined) sets.push('time_spent = ?'), vals.push(Math.max(0, Math.round(Number(patch.timeSpent) || 0)));\n    if (patch.archived !== undefined) {\n      sets.push('archived = ?', 'archived_at = ?'), vals.push(patch.archived ? 1 : 0, patch.archived ? now() : null);\n      if (!patch.archived) {\n        // restore to the bottom of its column (or the default column if that one is hidden)\n        const col = getColumn(task.columnId);\n        const colId = col.hidden ? defaultColumnId(col.projectId) : col.id;\n        const { p } = q('SELECT COALESCE(MAX(position), 0) + 1024 AS p FROM tasks WHERE column_id = ? AND archived = 0').get(colId);\n        sets.push('column_id = ?', 'position = ?'), vals.push(colId, p);\n      }\n    }\n    if (patch.tags !== undefined) {\n      setTags('task_tags', 'task_id', task.id, patch.tags);\n      if (!sets.length) sets.push('updated_at = ?'), vals.push(now());\n    }"
+        },
+        {
+          "path": "server/db.js",
+          "start": 750,
+          "end": 767,
+          "excerpt": "    if (sets.length) {\n      if (!sets.includes('updated_at = ?')) sets.push('updated_at = ?'), vals.push(now());\n      q(`UPDATE tasks SET ${sets.join(', ')} WHERE id = ?`).run(...vals, task.id);\n    }\n    if (patch.columnId !== undefined && patch.columnId !== task.columnId) moveTask(task.id, { columnId: patch.columnId });\n    return getTask(task.id);\n  });\n}\n\n/**\n * Where a task lands when it moves to another project: the column with the same name,\n * else the first visible column of the same kind (done or not), else the first column.\n */\nexport function columnForMove(task, projectId) {\n  const from = getColumn(task.columnId);\n  const cols = listColumns(getProject(projectId).id);\n  if (!cols.length) throw new AppError(400, 'That project has no columns to move the task into.');\n  return cols.find((c) => norm(c.name) === norm(from.name)) || cols.find((c) => !c.hidden && c.isDone === from.isDone) || cols[0];"
+        }
+      ]
+    },
+    {
+      "capability_id": "set_task_estimate",
+      "inputs": {
+        "task_id": {
+          "type": "integer",
+          "description": "Идентификатор задачи."
+        },
+        "minutes": {
+          "type": "integer",
+          "description": "Неотрицательная оценка в минутах; 0 удаляет оценку."
+        }
+      },
+      "steps": [
+        {
+          "id": "set_estimate",
+          "method": "PATCH",
+          "path": "/api/tasks/:id",
+          "path_params": {
+            "id": {
+              "kind": "input",
+              "name": "task_id"
+            }
+          },
+          "body": {
+            "estimateMinutes": {
+              "kind": "input",
+              "name": "minutes"
+            }
+          },
+          "only_if_all_true": null
+        }
+      ],
+      "title": "Задать оценку времени задачи",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "task_id": {
+            "type": "integer",
+            "description": "Идентификатор задачи."
+          },
+          "minutes": {
+            "type": "integer",
+            "description": "Неотрицательная оценка в минутах; 0 удаляет оценку."
+          }
+        },
+        "required": [
+          "task_id",
+          "minutes"
+        ],
+        "additionalProperties": false
+      },
+      "review_required": true,
+      "limitations": [
+        "Точное числовое значение верхнего предела в минутах не установлено.",
+        "Точные числовые ограничения оценки и тегов не установлены по прочитанным фрагментам.",
+        "Коды ошибок для отсутствующей задачи или колонки и полная форма ошибок не установлены."
+      ],
+      "evidence": [
+        {
+          "path": "server/index.js",
+          "start": 123,
+          "end": 128,
+          "excerpt": "app.get('/api/tasks/:id', async (req) => store.getTask(id(req)));\napp.post('/api/tasks', async (req, reply) => reply.code(201).send(store.createTask(req.body)));\napp.patch('/api/tasks/:id', async (req) => store.updateTask(id(req), req.body));\napp.delete('/api/tasks/:id', async (req) => store.deleteTask(id(req)));\napp.post('/api/tasks/:id/move', async (req) => store.moveTask(id(req), req.body));\napp.post('/api/tasks/:id/complete', async (req) => store.completeTask(id(req)));"
+        },
+        {
+          "path": "server/db.js",
+          "start": 713,
+          "end": 749,
+          "excerpt": "export function updateTask(id, patch = {}) {\n  return tx(() => {\n    const task = getTask(id);\n    const sets = [];\n    const vals = [];\n    if (patch.title !== undefined) sets.push('title = ?'), vals.push(cleanText(patch.title, 'title', { max: 500, required: true }));\n    if (patch.description !== undefined) sets.push('description = ?'), vals.push(cleanText(patch.description, 'description'));\n    if (patch.note !== undefined) sets.push('note = ?'), vals.push(cleanText(patch.note, 'note'));\n    if (patch.priority !== undefined) {\n      if (!PRIORITIES.includes(patch.priority)) throw new AppError(400, `priority must be one of ${PRIORITIES.join(', ')}`);\n      sets.push('priority = ?'), vals.push(patch.priority);\n    }\n    if (patch.dueAt !== undefined) {\n      const [due, hasTime] = parseDue(patch.dueAt);\n      sets.push('due_at = ?', 'due_has_time = ?'), vals.push(due, hasTime);\n    }\n    if (patch.startAt !== undefined) sets.push('start_at = ?'), vals.push(parseStart(patch.startAt));\n    if (patch.estimateMinutes !== undefined) sets.push('estimate_minutes = ?'), vals.push(cleanEstimate(patch.estimateMinutes));\n    if (patch.repeat !== undefined) sets.push('repeat = ?'), vals.push(cleanRepeat(patch.repeat));\n    if (patch.startAt !== undefined || patch.dueAt !== undefined) {\n      checkSpan(patch.startAt !== undefined ? parseStart(patch.startAt) : task.startAt, patch.dueAt !== undefined ? parseDue(patch.dueAt)[0] : task.dueAt);\n    }\n    if (patch.timeSpent !== undefined) sets.push('time_spent = ?'), vals.push(Math.max(0, Math.round(Number(patch.timeSpent) || 0)));\n    if (patch.archived !== undefined) {\n      sets.push('archived = ?', 'archived_at = ?'), vals.push(patch.archived ? 1 : 0, patch.archived ? now() : null);\n      if (!patch.archived) {\n        // restore to the bottom of its column (or the default column if that one is hidden)\n        const col = getColumn(task.columnId);\n        const colId = col.hidden ? defaultColumnId(col.projectId) : col.id;\n        const { p } = q('SELECT COALESCE(MAX(position), 0) + 1024 AS p FROM tasks WHERE column_id = ? AND archived = 0').get(colId);\n        sets.push('column_id = ?', 'position = ?'), vals.push(colId, p);\n      }\n    }\n    if (patch.tags !== undefined) {\n      setTags('task_tags', 'task_id', task.id, patch.tags);\n      if (!sets.length) sets.push('updated_at = ?'), vals.push(now());\n    }"
+        },
+        {
+          "path": "server/db.js",
+          "start": 750,
+          "end": 767,
+          "excerpt": "    if (sets.length) {\n      if (!sets.includes('updated_at = ?')) sets.push('updated_at = ?'), vals.push(now());\n      q(`UPDATE tasks SET ${sets.join(', ')} WHERE id = ?`).run(...vals, task.id);\n    }\n    if (patch.columnId !== undefined && patch.columnId !== task.columnId) moveTask(task.id, { columnId: patch.columnId });\n    return getTask(task.id);\n  });\n}\n\n/**\n * Where a task lands when it moves to another project: the column with the same name,\n * else the first visible column of the same kind (done or not), else the first column.\n */\nexport function columnForMove(task, projectId) {\n  const from = getColumn(task.columnId);\n  const cols = listColumns(getProject(projectId).id);\n  if (!cols.length) throw new AppError(400, 'That project has no columns to move the task into.');\n  return cols.find((c) => norm(c.name) === norm(from.name)) || cols.find((c) => !c.hidden && c.isDone === from.isDone) || cols[0];"
+        }
+      ]
+    },
+    {
+      "capability_id": "set_task_note",
+      "inputs": {
+        "task_id": {
+          "type": "integer",
+          "description": "Идентификатор задачи."
+        },
+        "note": {
+          "type": "string",
+          "description": "Новый полный текст заметки, до 20000 символов; пустая строка очищает."
+        }
+      },
+      "steps": [
+        {
+          "id": "set_note",
+          "method": "PATCH",
+          "path": "/api/tasks/:id",
+          "path_params": {
+            "id": {
+              "kind": "input",
+              "name": "task_id"
+            }
+          },
+          "body": {
+            "note": {
+              "kind": "input",
+              "name": "note"
+            }
+          },
+          "only_if_all_true": null
+        }
+      ],
+      "title": "Записать заметку к задаче",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "task_id": {
+            "type": "integer",
+            "description": "Идентификатор задачи."
+          },
+          "note": {
+            "type": "string",
+            "description": "Новый полный текст заметки, до 20000 символов; пустая строка очищает."
+          }
+        },
+        "required": [
+          "task_id",
+          "note"
+        ],
+        "additionalProperties": false
+      },
+      "review_required": true,
+      "limitations": [
+        "Точные числовые ограничения оценки и тегов не установлены по прочитанным фрагментам.",
+        "Коды ошибок для отсутствующей задачи или колонки и полная форма ошибок не установлены."
+      ],
+      "evidence": [
+        {
+          "path": "server/index.js",
+          "start": 123,
+          "end": 128,
+          "excerpt": "app.get('/api/tasks/:id', async (req) => store.getTask(id(req)));\napp.post('/api/tasks', async (req, reply) => reply.code(201).send(store.createTask(req.body)));\napp.patch('/api/tasks/:id', async (req) => store.updateTask(id(req), req.body));\napp.delete('/api/tasks/:id', async (req) => store.deleteTask(id(req)));\napp.post('/api/tasks/:id/move', async (req) => store.moveTask(id(req), req.body));\napp.post('/api/tasks/:id/complete', async (req) => store.completeTask(id(req)));"
+        },
+        {
+          "path": "server/db.js",
+          "start": 713,
+          "end": 749,
+          "excerpt": "export function updateTask(id, patch = {}) {\n  return tx(() => {\n    const task = getTask(id);\n    const sets = [];\n    const vals = [];\n    if (patch.title !== undefined) sets.push('title = ?'), vals.push(cleanText(patch.title, 'title', { max: 500, required: true }));\n    if (patch.description !== undefined) sets.push('description = ?'), vals.push(cleanText(patch.description, 'description'));\n    if (patch.note !== undefined) sets.push('note = ?'), vals.push(cleanText(patch.note, 'note'));\n    if (patch.priority !== undefined) {\n      if (!PRIORITIES.includes(patch.priority)) throw new AppError(400, `priority must be one of ${PRIORITIES.join(', ')}`);\n      sets.push('priority = ?'), vals.push(patch.priority);\n    }\n    if (patch.dueAt !== undefined) {\n      const [due, hasTime] = parseDue(patch.dueAt);\n      sets.push('due_at = ?', 'due_has_time = ?'), vals.push(due, hasTime);\n    }\n    if (patch.startAt !== undefined) sets.push('start_at = ?'), vals.push(parseStart(patch.startAt));\n    if (patch.estimateMinutes !== undefined) sets.push('estimate_minutes = ?'), vals.push(cleanEstimate(patch.estimateMinutes));\n    if (patch.repeat !== undefined) sets.push('repeat = ?'), vals.push(cleanRepeat(patch.repeat));\n    if (patch.startAt !== undefined || patch.dueAt !== undefined) {\n      checkSpan(patch.startAt !== undefined ? parseStart(patch.startAt) : task.startAt, patch.dueAt !== undefined ? parseDue(patch.dueAt)[0] : task.dueAt);\n    }\n    if (patch.timeSpent !== undefined) sets.push('time_spent = ?'), vals.push(Math.max(0, Math.round(Number(patch.timeSpent) || 0)));\n    if (patch.archived !== undefined) {\n      sets.push('archived = ?', 'archived_at = ?'), vals.push(patch.archived ? 1 : 0, patch.archived ? now() : null);\n      if (!patch.archived) {\n        // restore to the bottom of its column (or the default column if that one is hidden)\n        const col = getColumn(task.columnId);\n        const colId = col.hidden ? defaultColumnId(col.projectId) : col.id;\n        const { p } = q('SELECT COALESCE(MAX(position), 0) + 1024 AS p FROM tasks WHERE column_id = ? AND archived = 0').get(colId);\n        sets.push('column_id = ?', 'position = ?'), vals.push(colId, p);\n      }\n    }\n    if (patch.tags !== undefined) {\n      setTags('task_tags', 'task_id', task.id, patch.tags);\n      if (!sets.length) sets.push('updated_at = ?'), vals.push(now());\n    }"
+        },
+        {
+          "path": "server/db.js",
+          "start": 750,
+          "end": 767,
+          "excerpt": "    if (sets.length) {\n      if (!sets.includes('updated_at = ?')) sets.push('updated_at = ?'), vals.push(now());\n      q(`UPDATE tasks SET ${sets.join(', ')} WHERE id = ?`).run(...vals, task.id);\n    }\n    if (patch.columnId !== undefined && patch.columnId !== task.columnId) moveTask(task.id, { columnId: patch.columnId });\n    return getTask(task.id);\n  });\n}\n\n/**\n * Where a task lands when it moves to another project: the column with the same name,\n * else the first visible column of the same kind (done or not), else the first column.\n */\nexport function columnForMove(task, projectId) {\n  const from = getColumn(task.columnId);\n  const cols = listColumns(getProject(projectId).id);\n  if (!cols.length) throw new AppError(400, 'That project has no columns to move the task into.');\n  return cols.find((c) => norm(c.name) === norm(from.name)) || cols.find((c) => !c.hidden && c.isDone === from.isDone) || cols[0];"
+        }
+      ]
+    },
+    {
+      "capability_id": "move_task",
+      "inputs": {
+        "task_id": {
+          "type": "integer",
+          "description": "Идентификатор задачи."
+        },
+        "column_id": {
+          "type": "integer",
+          "description": "Идентификатор колонки назначения."
+        },
+        "index": {
+          "type": "integer",
+          "description": "Позиция с нуля среди неархивных задач назначения."
+        }
+      },
+      "steps": [
+        {
+          "id": "move",
+          "method": "POST",
+          "path": "/api/tasks/:id/move",
+          "path_params": {
+            "id": {
+              "kind": "input",
+              "name": "task_id"
+            }
+          },
+          "body": {
+            "columnId": {
+              "kind": "input",
+              "name": "column_id"
+            },
+            "index": {
+              "kind": "input",
+              "name": "index"
+            }
+          },
+          "only_if_all_true": null
+        }
+      ],
+      "title": "Переместить задачу в колонку",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "task_id": {
+            "type": "integer",
+            "description": "Идентификатор задачи."
+          },
+          "column_id": {
+            "type": "integer",
+            "description": "Идентификатор колонки назначения."
+          },
+          "index": {
+            "type": "integer",
+            "description": "Позиция с нуля среди неархивных задач назначения."
+          }
+        },
+        "required": [
+          "task_id",
+          "column_id",
+          "index"
+        ],
+        "additionalProperties": false
+      },
+      "review_required": true,
+      "limitations": [
+        "Подробные правила сдвига дат повторения не установлены.",
+        "Для index нет явной проверки целочисленности и конечности; результат передачи некорректных значений не установлен.",
+        "Комментарий unrepeatTask упоминает защиту изменённой следующей задачи, но сама прочитанная функция удаляет найденную запись без такой проверки.",
+        "Подробный алгоритм переноса дат повторения не установлен."
+      ],
+      "evidence": [
+        {
+          "path": "server/index.js",
+          "start": 124,
+          "end": 128,
+          "excerpt": "app.post('/api/tasks', async (req, reply) => reply.code(201).send(store.createTask(req.body)));\napp.patch('/api/tasks/:id', async (req) => store.updateTask(id(req), req.body));\napp.delete('/api/tasks/:id', async (req) => store.deleteTask(id(req)));\napp.post('/api/tasks/:id/move', async (req) => store.moveTask(id(req), req.body));\napp.post('/api/tasks/:id/complete', async (req) => store.completeTask(id(req)));"
+        },
+        {
+          "path": "server/db.js",
+          "start": 763,
+          "end": 801,
+          "excerpt": "export function columnForMove(task, projectId) {\n  const from = getColumn(task.columnId);\n  const cols = listColumns(getProject(projectId).id);\n  if (!cols.length) throw new AppError(400, 'That project has no columns to move the task into.');\n  return cols.find((c) => norm(c.name) === norm(from.name)) || cols.find((c) => !c.hidden && c.isDone === from.isDone) || cols[0];\n}\n\n/**\n * Move a task to a column at `index` (0-based among active tasks; defaults to the end).\n * With `projectId` and no `columnId` it moves to that project, keeping its status if it can.\n */\nexport function moveTask(id, { columnId, projectId, index } = {}) {\n  return tx(() => {\n    const task = getTask(id);\n    const col = columnId != null ? getColumn(columnId) : projectId != null ? columnForMove(task, projectId) : getColumn(task.columnId);\n    const siblings = q('SELECT id, position FROM tasks WHERE column_id = ? AND archived = 0 AND id != ? ORDER BY position').all(col.id, task.id);\n    const i = index == null ? siblings.length : Math.max(0, Math.min(Number(index), siblings.length));\n    const before = siblings[i - 1]?.position;\n    const after = siblings[i]?.position;\n    let pos;\n    if (before == null && after == null) pos = 1024;\n    else if (before == null) pos = after - 1024;\n    else if (after == null) pos = before + 1024;\n    else pos = (before + after) / 2;\n    if (before != null && after != null && after - before < 1e-6) {\n      // positions got too dense — renumber the column\n      siblings.splice(i, 0, { id: task.id });\n      siblings.forEach((s, k) => q('UPDATE tasks SET position = ? WHERE id = ?').run((k + 1) * 1024, s.id));\n      pos = (i + 1) * 1024;\n    }\n    const changedColumn = col.id !== task.columnId;\n    const completedAt = col.isDone ? (changedColumn || !task.completedAt ? now() : task.completedAt) : null;\n    let timer = '';\n    // stop a running timer when the task lands in a done column\n    if (col.isDone && task.timerStartedAt) {\n      const extra = Math.round((Date.now() - Date.parse(task.timerStartedAt)) / 1000);\n      timer = `, timer_started_at = NULL, time_spent = time_spent + ${Math.max(0, extra)}`;\n    }\n    q(`UPDATE tasks SET column_id = ?, position = ?, completed_at = ?, updated_at = ?${timer} WHERE id = ?`).run(col.id, pos, completedAt, now(), task.id);"
+        },
+        {
+          "path": "server/db.js",
+          "start": 802,
+          "end": 837,
+          "excerpt": "    const wasDone = getColumn(task.columnId).isDone;\n    if (col.isDone && !wasDone && task.repeat) repeatTask(task, col.projectId);\n    if (!col.isDone && wasDone) unrepeatTask(task.id);\n    return getTask(task.id);\n  });\n}\n\n/**\n * A repeating task was just finished: add the next one to the project's first open column,\n * with fresh subtasks and its dates moved on. The repeat moves with it, so finishing this\n * one again (after reopening it) doesn't add a second copy.\n */\nfunction repeatTask(task, projectId) {\n  q('UPDATE tasks SET repeat = NULL WHERE id = ?').run(task.id);\n  const next = createTask({\n    columnId: defaultColumnId(projectId),\n    title: task.title,\n    description: task.description,\n    priority: task.priority,\n    estimateMinutes: task.estimateMinutes,\n    repeat: task.repeat,\n    subtasks: task.subtasks.map((s) => s.title),\n    tags: task.tags,\n    ...nextDates(task, task.repeat),\n  });\n  q('UPDATE tasks SET repeat_of = ? WHERE id = ?').run(task.id, next.id);\n  return next;\n}\n\n/** Reopening a finished task (or undoing it) takes back the next one, as long as nobody has touched it (see v10). */\nfunction unrepeatTask(id) {\n  const next = q('SELECT id, repeat FROM tasks WHERE repeat_of = ?').get(id);\n  if (!next) return;\n  q('DELETE FROM tasks WHERE id = ?').run(next.id);\n  q('UPDATE tasks SET repeat = ? WHERE id = ?').run(next.repeat, id);\n}"
+        }
+      ]
+    },
+    {
+      "capability_id": "complete_task_after_subtasks",
+      "inputs": {
+        "task_id": {
+          "type": "integer",
+          "description": "Идентификатор завершаемой задачи."
+        }
+      },
+      "steps": [
+        {
+          "id": "get_task",
+          "method": "GET",
+          "path": "/api/tasks/:id",
+          "path_params": {
+            "id": {
+              "kind": "input",
+              "name": "task_id"
+            }
+          },
+          "body": null,
+          "only_if_all_true": null
+        },
+        {
+          "id": "complete",
+          "method": "POST",
+          "path": "/api/tasks/:id/complete",
+          "path_params": {
+            "id": {
+              "kind": "input",
+              "name": "task_id"
+            }
+          },
+          "body": null,
+          "only_if_all_true": {
+            "source": {
+              "kind": "response_field",
+              "step": "get_task",
+              "field": "subtasks"
+            },
+            "field": "done"
+          }
+        }
+      ],
+      "title": "Завершить задачу, если все подзадачи выполнены",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "task_id": {
+            "type": "integer",
+            "description": "Идентификатор завершаемой задачи."
+          }
+        },
+        "required": [
+          "task_id"
+        ],
+        "additionalProperties": false
+      },
+      "review_required": true,
+      "limitations": [
+        "Подробный алгоритм сдвига дат повторения не установлен.",
+        "Единица timeSpent и полный набор значений repeat не установлены в прочитанном коде.",
+        "Подробный алгоритм сдвига дат повторяющейся задачи не установлен.",
+        "Код ошибки для отсутствующей задачи не установлен."
+      ],
+      "evidence": [
+        {
+          "path": "server/index.js",
+          "start": 123,
+          "end": 123,
+          "excerpt": "app.get('/api/tasks/:id', async (req) => store.getTask(id(req)));"
+        },
+        {
+          "path": "server/db.js",
+          "start": 629,
+          "end": 632,
+          "excerpt": "export function getTask(id) {\n  const row = q('SELECT * FROM tasks WHERE id = ?').get(Number(id));\n  if (!row) throw new AppError(404, `Task ${id} not found`);\n  return withSubtasks([row])[0];"
+        },
+        {
+          "path": "server/db.js",
+          "start": 364,
+          "end": 402,
+          "excerpt": "function mapTask(r, subtasks = [], tags = []) {\n  return (\n    r && {\n      id: r.id,\n      columnId: r.column_id,\n      title: r.title,\n      description: r.description,\n      note: r.note,\n      priority: r.priority,\n      startAt: r.start_at ?? null,\n      estimateMinutes: r.estimate_minutes ?? null,\n      repeat: r.repeat ?? null,\n      dueAt: r.due_at,\n      dueHasTime: !!r.due_has_time,\n      timeSpent: r.time_spent,\n      timerStartedAt: r.timer_started_at,\n      position: r.position,\n      archived: !!r.archived,\n      archivedAt: r.archived_at,\n      completedAt: r.completed_at,\n      createdAt: r.created_at,\n      updatedAt: r.updated_at,\n      subtasks,\n      tags,\n    }\n  );\n}\n\nfunction withSubtasks(rows) {\n  if (!rows.length) return [];\n  const ids = rows.map((r) => r.id);\n  const subs = q(`SELECT * FROM subtasks WHERE task_id IN (SELECT value FROM json_each(?)) ORDER BY position`).all(JSON.stringify(ids));\n  const byTask = new Map();\n  for (const s of subs) {\n    if (!byTask.has(s.task_id)) byTask.set(s.task_id, []);\n    byTask.get(s.task_id).push(mapSubtask(s));\n  }\n  const tags = tagsFor('task_tags', 'task_id', ids);\n  return rows.map((r) => mapTask(r, byTask.get(r.id) || [], tags.get(r.id) || []));"
+        },
+        {
+          "path": "server/index.js",
+          "start": 124,
+          "end": 128,
+          "excerpt": "app.post('/api/tasks', async (req, reply) => reply.code(201).send(store.createTask(req.body)));\napp.patch('/api/tasks/:id', async (req) => store.updateTask(id(req), req.body));\napp.delete('/api/tasks/:id', async (req) => store.deleteTask(id(req)));\napp.post('/api/tasks/:id/move', async (req) => store.moveTask(id(req), req.body));\napp.post('/api/tasks/:id/complete', async (req) => store.completeTask(id(req)));"
+        },
+        {
+          "path": "server/db.js",
+          "start": 793,
+          "end": 828,
+          "excerpt": "    const changedColumn = col.id !== task.columnId;\n    const completedAt = col.isDone ? (changedColumn || !task.completedAt ? now() : task.completedAt) : null;\n    let timer = '';\n    // stop a running timer when the task lands in a done column\n    if (col.isDone && task.timerStartedAt) {\n      const extra = Math.round((Date.now() - Date.parse(task.timerStartedAt)) / 1000);\n      timer = `, timer_started_at = NULL, time_spent = time_spent + ${Math.max(0, extra)}`;\n    }\n    q(`UPDATE tasks SET column_id = ?, position = ?, completed_at = ?, updated_at = ?${timer} WHERE id = ?`).run(col.id, pos, completedAt, now(), task.id);\n    const wasDone = getColumn(task.columnId).isDone;\n    if (col.isDone && !wasDone && task.repeat) repeatTask(task, col.projectId);\n    if (!col.isDone && wasDone) unrepeatTask(task.id);\n    return getTask(task.id);\n  });\n}\n\n/**\n * A repeating task was just finished: add the next one to the project's first open column,\n * with fresh subtasks and its dates moved on. The repeat moves with it, so finishing this\n * one again (after reopening it) doesn't add a second copy.\n */\nfunction repeatTask(task, projectId) {\n  q('UPDATE tasks SET repeat = NULL WHERE id = ?').run(task.id);\n  const next = createTask({\n    columnId: defaultColumnId(projectId),\n    title: task.title,\n    description: task.description,\n    priority: task.priority,\n    estimateMinutes: task.estimateMinutes,\n    repeat: task.repeat,\n    subtasks: task.subtasks.map((s) => s.title),\n    tags: task.tags,\n    ...nextDates(task, task.repeat),\n  });\n  q('UPDATE tasks SET repeat_of = ? WHERE id = ?').run(task.id, next.id);\n  return next;"
+        },
+        {
+          "path": "server/db.js",
+          "start": 839,
+          "end": 845,
+          "excerpt": "/** Move to the first done-flagged column. */\nexport function completeTask(id) {\n  const { projectId } = getColumn(getTask(id).columnId);\n  const done = q('SELECT id FROM columns WHERE project_id = ? AND is_done = 1 ORDER BY hidden, position LIMIT 1').get(projectId);\n  if (!done) throw new AppError(400, 'No column is marked as \"done\". Mark one via its column menu.');\n  return moveTask(id, { columnId: done.id, index: 0 });\n}"
+        }
+      ]
+    },
+    {
+      "capability_id": "start_task_timer",
+      "inputs": {
+        "task_id": {
+          "type": "integer",
+          "description": "Идентификатор задачи."
+        }
+      },
+      "steps": [
+        {
+          "id": "start_timer",
+          "method": "POST",
+          "path": "/api/tasks/:id/timer/start",
+          "path_params": {
+            "id": {
+              "kind": "input",
+              "name": "task_id"
+            }
+          },
+          "body": null,
+          "only_if_all_true": null
+        }
+      ],
+      "title": "Начать учёт времени задачи",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "task_id": {
+            "type": "integer",
+            "description": "Идентификатор задачи."
+          }
+        },
+        "required": [
+          "task_id"
+        ],
+        "additionalProperties": false
+      },
+      "review_required": true,
+      "limitations": [],
+      "evidence": [
+        {
+          "path": "server/index.js",
+          "start": 129,
+          "end": 131,
+          "excerpt": "app.post('/api/tasks/:id/timer/start', async (req) => store.startTimer(id(req)));\napp.post('/api/tasks/:id/timer/stop', async (req) => store.stopTimer(id(req)));\napp.post('/api/tasks/:id/subtasks', async (req, reply) => reply.code(201).send(store.addSubtask(id(req), req.body?.title)));"
+        },
+        {
+          "path": "server/db.js",
+          "start": 860,
+          "end": 877,
+          "excerpt": "export function startTimer(id) {\n  return tx(() => {\n    const task = getTask(id);\n    if (!task.timerStartedAt) q('UPDATE tasks SET timer_started_at = ?, updated_at = ? WHERE id = ?').run(now(), now(), task.id);\n    return getTask(task.id);\n  });\n}\n\nexport function stopTimer(id) {\n  return tx(() => {\n    const task = getTask(id);\n    if (task.timerStartedAt) {\n      const extra = Math.max(0, Math.round((Date.now() - Date.parse(task.timerStartedAt)) / 1000));\n      q('UPDATE tasks SET timer_started_at = NULL, time_spent = time_spent + ?, updated_at = ? WHERE id = ?').run(extra, now(), task.id);\n    }\n    return getTask(task.id);\n  });\n}"
+        },
+        {
+          "path": "server/db.js",
+          "start": 629,
+          "end": 633,
+          "excerpt": "export function getTask(id) {\n  const row = q('SELECT * FROM tasks WHERE id = ?').get(Number(id));\n  if (!row) throw new AppError(404, `Task ${id} not found`);\n  return withSubtasks([row])[0];\n}"
+        }
+      ]
+    },
+    {
+      "capability_id": "stop_task_timer",
+      "inputs": {
+        "task_id": {
+          "type": "integer",
+          "description": "Идентификатор задачи."
+        }
+      },
+      "steps": [
+        {
+          "id": "stop_timer",
+          "method": "POST",
+          "path": "/api/tasks/:id/timer/stop",
+          "path_params": {
+            "id": {
+              "kind": "input",
+              "name": "task_id"
+            }
+          },
+          "body": null,
+          "only_if_all_true": null
+        }
+      ],
+      "title": "Остановить учёт времени задачи",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "task_id": {
+            "type": "integer",
+            "description": "Идентификатор задачи."
+          }
+        },
+        "required": [
+          "task_id"
+        ],
+        "additionalProperties": false
+      },
+      "review_required": true,
+      "limitations": [],
+      "evidence": [
+        {
+          "path": "server/index.js",
+          "start": 129,
+          "end": 131,
+          "excerpt": "app.post('/api/tasks/:id/timer/start', async (req) => store.startTimer(id(req)));\napp.post('/api/tasks/:id/timer/stop', async (req) => store.stopTimer(id(req)));\napp.post('/api/tasks/:id/subtasks', async (req, reply) => reply.code(201).send(store.addSubtask(id(req), req.body?.title)));"
+        },
+        {
+          "path": "server/db.js",
+          "start": 868,
+          "end": 877,
+          "excerpt": "export function stopTimer(id) {\n  return tx(() => {\n    const task = getTask(id);\n    if (task.timerStartedAt) {\n      const extra = Math.max(0, Math.round((Date.now() - Date.parse(task.timerStartedAt)) / 1000));\n      q('UPDATE tasks SET timer_started_at = NULL, time_spent = time_spent + ?, updated_at = ? WHERE id = ?').run(extra, now(), task.id);\n    }\n    return getTask(task.id);\n  });\n}"
+        },
+        {
+          "path": "server/db.js",
+          "start": 629,
+          "end": 633,
+          "excerpt": "export function getTask(id) {\n  const row = q('SELECT * FROM tasks WHERE id = ?').get(Number(id));\n  if (!row) throw new AppError(404, `Task ${id} not found`);\n  return withSubtasks([row])[0];\n}"
+        }
+      ]
+    },
+    {
+      "capability_id": "add_subtask",
+      "inputs": {
+        "task_id": {
+          "type": "integer",
+          "description": "Идентификатор родительской задачи."
+        },
+        "title": {
+          "type": "string",
+          "description": "Непустое название подзадачи, до 500 символов."
+        }
+      },
+      "steps": [
+        {
+          "id": "create_subtask",
+          "method": "POST",
+          "path": "/api/tasks/:id/subtasks",
+          "path_params": {
+            "id": {
+              "kind": "input",
+              "name": "task_id"
+            }
+          },
+          "body": {
+            "title": {
+              "kind": "input",
+              "name": "title"
+            }
+          },
+          "only_if_all_true": null
+        }
+      ],
+      "title": "Добавить подзадачу",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "task_id": {
+            "type": "integer",
+            "description": "Идентификатор родительской задачи."
+          },
+          "title": {
+            "type": "string",
+            "description": "Непустое название подзадачи, до 500 символов."
+          }
+        },
+        "required": [
+          "task_id",
+          "title"
+        ],
+        "additionalProperties": false
+      },
+      "review_required": true,
+      "limitations": [
+        "Начальный done определяется схемой базы; следует показывать значение из ответа.",
+        "Начальное значение done определяется схемой SQLite; в прочитанных диапазонах определение значения по умолчанию не установлено."
+      ],
+      "evidence": [
+        {
+          "path": "server/index.js",
+          "start": 129,
+          "end": 131,
+          "excerpt": "app.post('/api/tasks/:id/timer/start', async (req) => store.startTimer(id(req)));\napp.post('/api/tasks/:id/timer/stop', async (req) => store.stopTimer(id(req)));\napp.post('/api/tasks/:id/subtasks', async (req, reply) => reply.code(201).send(store.addSubtask(id(req), req.body?.title)));"
+        },
+        {
+          "path": "server/db.js",
+          "start": 1198,
+          "end": 1209,
+          "excerpt": "function touch(taskId) {\n  q('UPDATE tasks SET updated_at = ? WHERE id = ?').run(now(), taskId);\n}\n\nexport function addSubtask(taskId, title) {\n  return tx(() => {\n    const task = getTask(taskId);\n    const { p } = q('SELECT COALESCE(MAX(position), 0) + 1024 AS p FROM subtasks WHERE task_id = ?').get(task.id);\n    const id = q('INSERT INTO subtasks (task_id, title, position) VALUES (?, ?, ?)').run(task.id, cleanText(title, 'title', { max: 500, required: true }), p).lastInsertRowid;\n    touch(task.id);\n    return mapSubtask(getSubtaskRow(id));\n  });"
+        },
+        {
+          "path": "server/db.js",
+          "start": 392,
+          "end": 415,
+          "excerpt": "function withSubtasks(rows) {\n  if (!rows.length) return [];\n  const ids = rows.map((r) => r.id);\n  const subs = q(`SELECT * FROM subtasks WHERE task_id IN (SELECT value FROM json_each(?)) ORDER BY position`).all(JSON.stringify(ids));\n  const byTask = new Map();\n  for (const s of subs) {\n    if (!byTask.has(s.task_id)) byTask.set(s.task_id, []);\n    byTask.get(s.task_id).push(mapSubtask(s));\n  }\n  const tags = tagsFor('task_tags', 'task_id', ids);\n  return rows.map((r) => mapTask(r, byTask.get(r.id) || [], tags.get(r.id) || []));\n}\n\n// ---------- validation helpers ----------\n\nfunction cleanText(v, field, { max = 20000, required = false } = {}) {\n  if (v == null) {\n    if (required) throw new AppError(400, `${field} is required`);\n    return '';\n  }\n  const s = String(v);\n  if (required && !s.trim()) throw new AppError(400, `${field} cannot be empty`);\n  if (s.length > max) throw new AppError(400, `${field} is too long (max ${max})`);\n  return required ? s.trim() : s;"
+        }
+      ]
+    },
+    {
+      "capability_id": "set_subtask_done",
+      "inputs": {
+        "subtask_id": {
+          "type": "integer",
+          "description": "Идентификатор подзадачи."
+        },
+        "done": {
+          "type": "boolean",
+          "description": "true — выполнена, false — снова требует выполнения."
+        }
+      },
+      "steps": [
+        {
+          "id": "update_subtask_done",
+          "method": "PATCH",
+          "path": "/api/subtasks/:id",
+          "path_params": {
+            "id": {
+              "kind": "input",
+              "name": "subtask_id"
+            }
+          },
+          "body": {
+            "done": {
+              "kind": "input",
+              "name": "done"
+            }
+          },
+          "only_if_all_true": null
+        }
+      ],
+      "title": "Отметить выполнение подзадачи",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "subtask_id": {
+            "type": "integer",
+            "description": "Идентификатор подзадачи."
+          },
+          "done": {
+            "type": "boolean",
+            "description": "true — выполнена, false — снова требует выполнения."
+          }
+        },
+        "required": [
+          "subtask_id",
+          "done"
+        ],
+        "additionalProperties": false
+      },
+      "review_required": true,
+      "limitations": [
+        "Точный эффект touch и статус ошибки при отсутствии подзадачи не установлены: реализации этих вспомогательных функций не прочитаны.",
+        "Строгой проверки целочисленности index в прочитанном коде нет."
+      ],
+      "evidence": [
+        {
+          "path": "server/index.js",
+          "start": 149,
+          "end": 150,
+          "excerpt": "app.patch('/api/subtasks/:id', async (req) => store.updateSubtask(id(req), req.body));\napp.delete('/api/subtasks/:id', async (req) => store.deleteSubtask(id(req)));"
+        },
+        {
+          "path": "server/db.js",
+          "start": 1212,
+          "end": 1224,
+          "excerpt": "export function updateSubtask(id, patch = {}) {\n  return tx(() => {\n    const row = getSubtaskRow(id);\n    if (patch.title !== undefined) q('UPDATE subtasks SET title = ? WHERE id = ?').run(cleanText(patch.title, 'title', { max: 500, required: true }), row.id);\n    if (patch.done !== undefined) q('UPDATE subtasks SET done = ? WHERE id = ?').run(patch.done ? 1 : 0, row.id);\n    if (patch.index !== undefined) {\n      const sibs = q('SELECT id FROM subtasks WHERE task_id = ? AND id != ? ORDER BY position').all(row.task_id, row.id);\n      sibs.splice(Math.max(0, Math.min(Number(patch.index), sibs.length)), 0, { id: row.id });\n      sibs.forEach((s, i) => q('UPDATE subtasks SET position = ? WHERE id = ?').run((i + 1) * 1024, s.id));\n    }\n    touch(row.task_id);\n    return mapSubtask(getSubtaskRow(row.id));\n  });"
+        },
+        {
+          "path": "server/db.js",
+          "start": 407,
+          "end": 415,
+          "excerpt": "function cleanText(v, field, { max = 20000, required = false } = {}) {\n  if (v == null) {\n    if (required) throw new AppError(400, `${field} is required`);\n    return '';\n  }\n  const s = String(v);\n  if (required && !s.trim()) throw new AppError(400, `${field} cannot be empty`);\n  if (s.length > max) throw new AppError(400, `${field} is too long (max ${max})`);\n  return required ? s.trim() : s;"
+        }
+      ]
+    },
+    {
+      "capability_id": "set_task_archived",
+      "inputs": {
+        "task_id": {
+          "type": "integer",
+          "description": "Идентификатор задачи."
+        },
+        "archived": {
+          "type": "boolean",
+          "description": "true — архивировать, false — восстановить."
+        }
+      },
+      "steps": [
+        {
+          "id": "update_task_archived",
+          "method": "PATCH",
+          "path": "/api/tasks/:id",
+          "path_params": {
+            "id": {
+              "kind": "input",
+              "name": "task_id"
+            }
+          },
+          "body": {
+            "archived": {
+              "kind": "input",
+              "name": "archived"
+            }
+          },
+          "only_if_all_true": null
+        }
+      ],
+      "title": "Архивировать или восстановить задачу",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "task_id": {
+            "type": "integer",
+            "description": "Идентификатор задачи."
+          },
+          "archived": {
+            "type": "boolean",
+            "description": "true — архивировать, false — восстановить."
+          }
+        },
+        "required": [
+          "task_id",
+          "archived"
+        ],
+        "additionalProperties": false
+      },
+      "review_required": true,
+      "limitations": [
+        "Точные числовые ограничения оценки и тегов не установлены по прочитанным фрагментам.",
+        "Коды ошибок для отсутствующей задачи или колонки и полная форма ошибок не установлены."
+      ],
+      "evidence": [
+        {
+          "path": "server/index.js",
+          "start": 123,
+          "end": 128,
+          "excerpt": "app.get('/api/tasks/:id', async (req) => store.getTask(id(req)));\napp.post('/api/tasks', async (req, reply) => reply.code(201).send(store.createTask(req.body)));\napp.patch('/api/tasks/:id', async (req) => store.updateTask(id(req), req.body));\napp.delete('/api/tasks/:id', async (req) => store.deleteTask(id(req)));\napp.post('/api/tasks/:id/move', async (req) => store.moveTask(id(req), req.body));\napp.post('/api/tasks/:id/complete', async (req) => store.completeTask(id(req)));"
+        },
+        {
+          "path": "server/db.js",
+          "start": 713,
+          "end": 749,
+          "excerpt": "export function updateTask(id, patch = {}) {\n  return tx(() => {\n    const task = getTask(id);\n    const sets = [];\n    const vals = [];\n    if (patch.title !== undefined) sets.push('title = ?'), vals.push(cleanText(patch.title, 'title', { max: 500, required: true }));\n    if (patch.description !== undefined) sets.push('description = ?'), vals.push(cleanText(patch.description, 'description'));\n    if (patch.note !== undefined) sets.push('note = ?'), vals.push(cleanText(patch.note, 'note'));\n    if (patch.priority !== undefined) {\n      if (!PRIORITIES.includes(patch.priority)) throw new AppError(400, `priority must be one of ${PRIORITIES.join(', ')}`);\n      sets.push('priority = ?'), vals.push(patch.priority);\n    }\n    if (patch.dueAt !== undefined) {\n      const [due, hasTime] = parseDue(patch.dueAt);\n      sets.push('due_at = ?', 'due_has_time = ?'), vals.push(due, hasTime);\n    }\n    if (patch.startAt !== undefined) sets.push('start_at = ?'), vals.push(parseStart(patch.startAt));\n    if (patch.estimateMinutes !== undefined) sets.push('estimate_minutes = ?'), vals.push(cleanEstimate(patch.estimateMinutes));\n    if (patch.repeat !== undefined) sets.push('repeat = ?'), vals.push(cleanRepeat(patch.repeat));\n    if (patch.startAt !== undefined || patch.dueAt !== undefined) {\n      checkSpan(patch.startAt !== undefined ? parseStart(patch.startAt) : task.startAt, patch.dueAt !== undefined ? parseDue(patch.dueAt)[0] : task.dueAt);\n    }\n    if (patch.timeSpent !== undefined) sets.push('time_spent = ?'), vals.push(Math.max(0, Math.round(Number(patch.timeSpent) || 0)));\n    if (patch.archived !== undefined) {\n      sets.push('archived = ?', 'archived_at = ?'), vals.push(patch.archived ? 1 : 0, patch.archived ? now() : null);\n      if (!patch.archived) {\n        // restore to the bottom of its column (or the default column if that one is hidden)\n        const col = getColumn(task.columnId);\n        const colId = col.hidden ? defaultColumnId(col.projectId) : col.id;\n        const { p } = q('SELECT COALESCE(MAX(position), 0) + 1024 AS p FROM tasks WHERE column_id = ? AND archived = 0').get(colId);\n        sets.push('column_id = ?', 'position = ?'), vals.push(colId, p);\n      }\n    }\n    if (patch.tags !== undefined) {\n      setTags('task_tags', 'task_id', task.id, patch.tags);\n      if (!sets.length) sets.push('updated_at = ?'), vals.push(now());\n    }"
+        },
+        {
+          "path": "server/db.js",
+          "start": 750,
+          "end": 767,
+          "excerpt": "    if (sets.length) {\n      if (!sets.includes('updated_at = ?')) sets.push('updated_at = ?'), vals.push(now());\n      q(`UPDATE tasks SET ${sets.join(', ')} WHERE id = ?`).run(...vals, task.id);\n    }\n    if (patch.columnId !== undefined && patch.columnId !== task.columnId) moveTask(task.id, { columnId: patch.columnId });\n    return getTask(task.id);\n  });\n}\n\n/**\n * Where a task lands when it moves to another project: the column with the same name,\n * else the first visible column of the same kind (done or not), else the first column.\n */\nexport function columnForMove(task, projectId) {\n  const from = getColumn(task.columnId);\n  const cols = listColumns(getProject(projectId).id);\n  if (!cols.length) throw new AppError(400, 'That project has no columns to move the task into.');\n  return cols.find((c) => norm(c.name) === norm(from.name)) || cols.find((c) => !c.hidden && c.isDone === from.isDone) || cols[0];"
+        }
+      ]
+    },
+    {
+      "capability_id": "suggest_project_schedule",
+      "inputs": {
+        "project_id": {
+          "type": "integer",
+          "description": "Идентификатор проекта."
+        },
+        "from": {
+          "type": "string",
+          "description": "Первый день периода, YYYY-MM-DD."
+        },
+        "to": {
+          "type": "string",
+          "description": "Последний день периода, YYYY-MM-DD; диапазон до 62 дней."
+        },
+        "min_priority": {
+          "type": "string",
+          "description": "Минимальный приоритет: none, low, medium, high или urgent."
+        }
+      },
+      "steps": [
+        {
+          "id": "suggest",
+          "method": "POST",
+          "path": "/api/calendar/suggest",
+          "path_params": {},
+          "body": {
+            "projectId": {
+              "kind": "input",
+              "name": "project_id"
+            },
+            "from": {
+              "kind": "input",
+              "name": "from"
+            },
+            "to": {
+              "kind": "input",
+              "name": "to"
+            },
+            "minPriority": {
+              "kind": "input",
+              "name": "min_priority"
+            }
+          },
+          "only_if_all_true": null
+        }
+      ],
+      "title": "Предложить план работы по проекту",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "project_id": {
+            "type": "integer",
+            "description": "Идентификатор проекта."
+          },
+          "from": {
+            "type": "string",
+            "description": "Первый день периода, YYYY-MM-DD."
+          },
+          "to": {
+            "type": "string",
+            "description": "Последний день периода, YYYY-MM-DD; диапазон до 62 дней."
+          },
+          "min_priority": {
+            "type": "string",
+            "description": "Минимальный приоритет: none, low, medium, high или urgent."
+          }
+        },
+        "required": [
+          "project_id",
+          "from",
+          "to",
+          "min_priority"
+        ],
+        "additionalProperties": false
+      },
+      "review_required": true,
+      "limitations": [],
+      "evidence": [
+        {
+          "path": "server/db.js",
+          "start": 1474,
+          "end": 1495,
+          "excerpt": "/** Open tasks that can be planned: in active projects and visible columns that aren't done. */\nexport function plannableTasks({ projectId, minPriority, taskIds } = {}) {\n  const rows = q(\n    `SELECT t.*, c.project_id AS project_id FROM tasks t JOIN columns c ON c.id = t.column_id JOIN projects p ON p.id = c.project_id\n     WHERE t.archived = 0 AND p.archived = 0 AND c.hidden = 0 AND c.is_done = 0 ORDER BY p.position, c.position, t.position`\n  ).all();\n  const min = minPriority ? PRIORITIES.indexOf(minPriority) : 0;\n  if (min < 0) throw new AppError(400, `priority must be one of ${PRIORITIES.join(', ')}`);\n  const ids = taskIds?.length ? new Set(taskIds.map(Number)) : null;\n  const keep = rows.filter((r) => (projectId == null || r.project_id === Number(projectId)) && PRIORITIES.indexOf(r.priority) >= min && (!ids || ids.has(r.id)));\n  return withSubtasks(keep).map((t, i) => ({ ...t, projectId: keep[i].project_id }));\n}\n\n/** [start, end) in ms for a range of whole days ('YYYY-MM-DD', both included). */\nfunction dayRange(from, to, { maxDays = 120 } = {}) {\n  const a = parseDay(from, 'from');\n  const b = parseDay(to, 'to');\n  if (b < a) throw new AppError(400, 'The end of the range is before its start');\n  const start = dayDate(a).getTime();\n  const end = dayDate(addDays(b, 1)).getTime();\n  if (end - start > maxDays * 86400000) throw new AppError(400, `Ask for at most ${maxDays} days at a time`);\n  return { a, b, start, end };"
+        },
+        {
+          "path": "server/db.js",
+          "start": 1524,
+          "end": 1549,
+          "excerpt": "export function suggestSchedule({ from, to, projectId, minPriority, taskIds, now: at = Date.now() } = {}) {\n  const today = localDate(new Date(at));\n  const { a, b, start, end } = dayRange(from || today, to || addDays(weekStart(from || today), 6), { maxDays: 62 });\n  const tasks = plannableTasks({ projectId, minPriority, taskIds });\n  const settings = getCalendarSettings();\n  const plan = suggestPlan({\n    tasks,\n    booked: bookedMinutes(at),\n    week: settings.week,\n    occurrences: listBlocks({ from: start, to: end }),\n    from: start,\n    to: end,\n    now: at,\n    maxSession: settings.sessionMinutes,\n  });\n  const byId = new Map(tasks.map((t) => [t.id, t]));\n  const about = (id) => ({ taskId: id, title: byId.get(id).title, projectId: byId.get(id).projectId, priority: byId.get(id).priority });\n  return {\n    from: a,\n    to: b,\n    considered: tasks.length,\n    bookings: plan.bookings.map((x) => ({ ...x, ...about(x.taskId) })),\n    unplaced: plan.unplaced.map((x) => ({ ...x, ...about(x.taskId) })),\n    needsEstimate: plan.needsEstimate.map(about),\n  };\n}"
+        },
+        {
+          "path": "shared/calendar.js",
+          "start": 276,
+          "end": 315,
+          "excerpt": "export function suggestPlan({ tasks, booked = {}, week, occurrences, from, to, now = Date.now(), maxSession = DEFAULT_SESSION, minSession = 30 }) {\n  let free = freeTime({ week, occurrences, from, to, now });\n  const order = [...tasks].sort(\n    (a, b) => PRIORITY_RANK[a.priority] - PRIORITY_RANK[b.priority] || (deadlineOf(a) ?? Infinity) - (deadlineOf(b) ?? Infinity) || a.id - b.id\n  );\n  const bookings = [];\n  const unplaced = [];\n  const needsEstimate = [];\n  for (const t of order) {\n    const left = unbooked(t, booked[t.id] || 0);\n    if (left == null) {\n      needsEstimate.push(t.id);\n      continue;\n    }\n    let need = Math.ceil(left / SLOT) * SLOT;\n    if (!need) continue;\n    const due = deadlineOf(t);\n    // overdue work goes in as soon as possible\n    const limit = due != null && due > now ? due : to;\n    const earliest = t.startAt ? dayDate(t.startAt).getTime() : 0;\n    // one session per stretch first; when that isn't enough, more passes fill what's left\n    for (let progress = true; need > 0 && progress; ) {\n      progress = false;\n      const next = [];\n      for (const [s, e] of free) {\n        const a = Math.max(s, earliest);\n        const fit = Math.floor((Math.min(e, limit) - a) / MIN / SLOT) * SLOT;\n        const take = Math.min(need, maxSession, fit);\n        if (need > 0 && take > 0 && (take >= minSession || take === need)) {\n          bookings.push({ taskId: t.id, start: new Date(a).toISOString(), end: new Date(a + take * MIN).toISOString(), minutes: take });\n          need -= take;\n          progress = true;\n          next.push(...[[s, a], [a + take * MIN, e]].filter(([x, y]) => y - x >= SLOT * MIN));\n        } else next.push([s, e]);\n      }\n      free = next.sort((x, y) => x[0] - y[0]);\n    }\n    if (need > 0) unplaced.push({ taskId: t.id, minutes: need, reason: due != null && due > now && due < to ? 'deadline' : 'time' });\n  }\n  return { bookings: bookings.sort((x, y) => x.start.localeCompare(y.start)), unplaced, needsEstimate };"
+        }
+      ]
+    },
+    {
+      "capability_id": "book_task_time",
+      "inputs": {
+        "task_id": {
+          "type": "integer",
+          "description": "Идентификатор задачи."
+        },
+        "start_at": {
+          "type": "string",
+          "description": "Дата и время начала, предпочтительно ISO со смещением."
+        },
+        "end_at": {
+          "type": "string",
+          "description": "Дата и время конца: позже начала, длительность не более 24 часов."
+        }
+      },
+      "steps": [
+        {
+          "id": "create_block",
+          "method": "POST",
+          "path": "/api/blocks",
+          "path_params": {},
+          "body": {
+            "kind": {
+              "kind": "constant",
+              "value": "task"
+            },
+            "allDay": {
+              "kind": "constant",
+              "value": false
+            },
+            "taskId": {
+              "kind": "input",
+              "name": "task_id"
+            },
+            "startAt": {
+              "kind": "input",
+              "name": "start_at"
+            },
+            "endAt": {
+              "kind": "input",
+              "name": "end_at"
+            }
+          },
+          "only_if_all_true": null
+        }
+      ],
+      "title": "Зарезервировать время для задачи",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "task_id": {
+            "type": "integer",
+            "description": "Идентификатор задачи."
+          },
+          "start_at": {
+            "type": "string",
+            "description": "Дата и время начала, предпочтительно ISO со смещением."
+          },
+          "end_at": {
+            "type": "string",
+            "description": "Дата и время конца: позже начала, длительность не более 24 часов."
+          }
+        },
+        "required": [
+          "task_id",
+          "start_at",
+          "end_at"
+        ],
+        "additionalProperties": false
+      },
+      "review_required": true,
+      "limitations": [
+        "Полный перечень принимаемых текстовых псевдонимов repeat не перечислен в параметре; канонические значения установлены."
+      ],
+      "evidence": [
+        {
+          "path": "server/index.js",
+          "start": 139,
+          "end": 146,
+          "excerpt": "app.post('/api/calendar/suggest', async (req) => {\n  const { from, to, projectId, minPriority, taskIds } = req.body || {};\n  return store.suggestSchedule({ from, to, projectId, minPriority, taskIds });\n});\napp.post('/api/blocks', async (req, reply) => reply.code(201).send(store.createBlock(req.body)));\napp.post('/api/blocks/batch', async (req, reply) => reply.code(201).send(store.createBlocks(req.body?.blocks)));\n// ?occurrence=YYYY-MM-DD targets one event of a repeating block; &scope=all changes the whole series\napp.patch('/api/blocks/:id', async (req) => store.updateBlock(id(req), req.body, { occurrence: req.query.occurrence, scope: req.query.scope }));"
+        },
+        {
+          "path": "server/db.js",
+          "start": 1289,
+          "end": 1323,
+          "excerpt": "/** Validate a whole block; returns the values to store. */\nfunction cleanBlock(b) {\n  const kind = b.kind ?? (b.taskId != null ? 'task' : 'busy');\n  if (!BLOCK_KIND_KEYS.includes(kind)) throw new AppError(400, `kind must be one of ${BLOCK_KIND_KEYS.join(', ')}`);\n  const taskId = kind === 'task' && b.taskId != null && b.taskId !== '' ? getTask(b.taskId).id : null;\n  if (kind === 'task' && !taskId) throw new AppError(400, 'Task time needs a task to book it for');\n  const allDay = !!b.allDay;\n  let startAt;\n  let endAt;\n  if (allDay) {\n    startAt = parseDay(b.startAt, 'start');\n    endAt = b.endAt ? parseDay(b.endAt, 'end') : startAt;\n    if (endAt < startAt) throw new AppError(400, 'The block ends before it starts');\n    if (dayDate(endAt) - dayDate(startAt) > 366 * 86400000) throw new AppError(400, 'An all-day block can be at most a year long');\n  } else {\n    startAt = parseMoment(b.startAt, 'start');\n    endAt = parseMoment(b.endAt, 'end');\n    const len = Date.parse(endAt) - Date.parse(startAt);\n    if (len <= 0) throw new AppError(400, 'A block has to end after it starts');\n    if (len > MAX_TIMED_BLOCK) throw new AppError(400, 'A timed block can be at most 24 hours. Use an all-day block for longer.');\n  }\n  const repeat = cleanRepeat(b.repeat);\n  const repeatUntil = repeat && b.repeatUntil ? parseDay(b.repeatUntil, 'repeat until') : null;\n  if (repeatUntil && repeatUntil < (allDay ? startAt : localDate(new Date(startAt)))) throw new AppError(400, 'The repeat can’t end before the first one');\n  return {\n    kind,\n    title: cleanText(b.title, 'title', { max: 200 }).trim(),\n    note: cleanText(b.note, 'note', { max: 2000 }),\n    taskId,\n    allDay,\n    startAt,\n    endAt,\n    repeat,\n    repeatUntil,\n  };"
+        },
+        {
+          "path": "server/db.js",
+          "start": 1326,
+          "end": 1348,
+          "excerpt": "export function createBlock(input = {}) {\n  return tx(() => {\n    const v = cleanBlock(input);\n    const id = q('INSERT INTO blocks (kind, title, note, task_id, all_day, start_at, end_at, repeat, repeat_until) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)').run(\n      v.kind,\n      v.title,\n      v.note,\n      v.taskId,\n      v.allDay ? 1 : 0,\n      v.startAt,\n      v.endAt,\n      v.repeat,\n      v.repeatUntil\n    ).lastInsertRowid;\n    return getBlock(id);\n  });\n}\n\n/** Create several blocks at once, all or nothing (e.g. an accepted plan). */\nexport function createBlocks(list) {\n  if (!Array.isArray(list) || !list.length) throw new AppError(400, 'blocks must be a non-empty list');\n  if (list.length > 200) throw new AppError(400, 'That’s too many blocks at once (at most 200)');\n  return tx(() => list.map((b) => createBlock(b)));"
+        }
+      ]
+    },
+    {
+      "capability_id": "show_reminder_settings",
+      "inputs": {},
+      "steps": [
+        {
+          "id": "get_settings",
+          "method": "GET",
+          "path": "/api/settings/reminders",
+          "path_params": {},
+          "body": null,
+          "only_if_all_true": null
+        }
+      ],
+      "title": "Показать настройки напоминаний",
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "additionalProperties": false
+      },
+      "review_required": true,
+      "limitations": [],
+      "evidence": [
+        {
+          "path": "server/index.js",
+          "start": 87,
+          "end": 92,
+          "excerpt": "const reminders = startReminders({ broadcast: send });\n\napp.get('/api/settings/reminders', async () => store.getReminderSettings());\napp.patch('/api/settings/reminders', async (req) => store.updateReminderSettings(req.body));\napp.get('/api/push/key', async () => ({ publicKey: reminders.publicKey }));\napp.post('/api/push/subscribe', async (req) => store.savePushSubscription(req.body));"
+        },
+        {
+          "path": "server/db.js",
+          "start": 1553,
+          "end": 1577,
+          "excerpt": "export const REMINDER_DEFAULTS = {\n  enabled: true,\n  dayBefore: true,\n  morningOf: true,\n  hourBefore: true,\n  leadMinutes: 60,\n  overdue: true,\n  morningTime: '09:00',\n  // calendar blocks (meetings and task time) remind shortly before they start\n  blocks: true,\n  blockLead: 10,\n};\n\nfunction getSetting(key, fallback) {\n  const r = q('SELECT value FROM settings WHERE key = ?').get(key);\n  return r ? JSON.parse(r.value) : fallback;\n}\n\nfunction setSetting(key, value) {\n  q('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value').run(key, JSON.stringify(value));\n}\n\nexport function getReminderSettings() {\n  return { ...REMINDER_DEFAULTS, ...getSetting('reminders', {}) };\n}"
+        },
+        {
+          "path": "server/reminders.js",
+          "start": 19,
+          "end": 38,
+          "excerpt": "/** When each enabled reminder for a task should fire. */\nexport function reminderTimes(task, settings) {\n  const timed = !!task.due_has_time;\n  const due = timed ? new Date(task.due_at) : null;\n  const day = timed ? localDateOf(due) : task.due_at;\n  const out = [];\n  if (settings.dayBefore) out.push({ kind: 'dayBefore', at: atLocal(day, settings.morningTime, -1) });\n  if (settings.morningOf) {\n    const morning = atLocal(day, settings.morningTime);\n    if (!timed || morning < due) out.push({ kind: 'morningOf', at: morning });\n  }\n  if (settings.hourBefore && timed) out.push({ kind: 'hourBefore', at: new Date(due - settings.leadMinutes * 60000) });\n  // a whole-day task becomes overdue at midnight; tell the user at their morning time instead\n  if (settings.overdue) out.push({ kind: 'overdue', at: timed ? due : atLocal(day, settings.morningTime, 1) });\n  return out;\n}\n\n/** Reminders that should go out at `now` (not yet de-duplicated against the sent log). */\nexport function dueReminders(tasks, settings, now = new Date()) {\n  if (!settings.enabled) return [];"
+        }
+      ]
+    },
+    {
+      "capability_id": "set_reminders_enabled",
+      "inputs": {
+        "enabled": {
+          "type": "boolean",
+          "description": "Включить или выключить напоминания в целом."
+        }
+      },
+      "steps": [
+        {
+          "id": "update_settings",
+          "method": "PATCH",
+          "path": "/api/settings/reminders",
+          "path_params": {},
+          "body": {
+            "enabled": {
+              "kind": "input",
+              "name": "enabled"
+            }
+          },
+          "only_if_all_true": null
+        }
+      ],
+      "title": "Включить или выключить напоминания",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "enabled": {
+            "type": "boolean",
+            "description": "Включить или выключить напоминания в целом."
+          }
+        },
+        "required": [
+          "enabled"
+        ],
+        "additionalProperties": false
+      },
+      "review_required": true,
+      "limitations": [
+        "Отдельная схема проверки типа всего тела запроса не задана; поведение некорректного тела, например null, не определено как контракт API."
+      ],
+      "evidence": [
+        {
+          "path": "server/index.js",
+          "start": 87,
+          "end": 92,
+          "excerpt": "const reminders = startReminders({ broadcast: send });\n\napp.get('/api/settings/reminders', async () => store.getReminderSettings());\napp.patch('/api/settings/reminders', async (req) => store.updateReminderSettings(req.body));\napp.get('/api/push/key', async () => ({ publicKey: reminders.publicKey }));\napp.post('/api/push/subscribe', async (req) => store.savePushSubscription(req.body));"
+        },
+        {
+          "path": "server/db.js",
+          "start": 1575,
+          "end": 1600,
+          "excerpt": "export function getReminderSettings() {\n  return { ...REMINDER_DEFAULTS, ...getSetting('reminders', {}) };\n}\n\nexport function updateReminderSettings(patch = {}) {\n  return tx(() => {\n    const next = { ...getReminderSettings() };\n    for (const k of ['enabled', 'dayBefore', 'morningOf', 'hourBefore', 'overdue', 'blocks']) if (patch[k] !== undefined) next[k] = !!patch[k];\n    if (patch.leadMinutes !== undefined) {\n      const m = Math.round(Number(patch.leadMinutes));\n      if (!(m >= 5 && m <= 24 * 60)) throw new AppError(400, 'leadMinutes must be between 5 and 1440');\n      next.leadMinutes = m;\n    }\n    if (patch.blockLead !== undefined) {\n      const m = Math.round(Number(patch.blockLead));\n      if (!(m >= 1 && m <= 240)) throw new AppError(400, 'blockLead must be between 1 and 240');\n      next.blockLead = m;\n    }\n    if (patch.morningTime !== undefined) {\n      if (!/^([01]\\d|2[0-3]):[0-5]\\d$/.test(String(patch.morningTime))) throw new AppError(400, 'morningTime must be HH:MM');\n      next.morningTime = patch.morningTime;\n    }\n    setSetting('reminders', next);\n    return next;\n  });\n}"
+        },
+        {
+          "path": "server/reminders.js",
+          "start": 19,
+          "end": 38,
+          "excerpt": "/** When each enabled reminder for a task should fire. */\nexport function reminderTimes(task, settings) {\n  const timed = !!task.due_has_time;\n  const due = timed ? new Date(task.due_at) : null;\n  const day = timed ? localDateOf(due) : task.due_at;\n  const out = [];\n  if (settings.dayBefore) out.push({ kind: 'dayBefore', at: atLocal(day, settings.morningTime, -1) });\n  if (settings.morningOf) {\n    const morning = atLocal(day, settings.morningTime);\n    if (!timed || morning < due) out.push({ kind: 'morningOf', at: morning });\n  }\n  if (settings.hourBefore && timed) out.push({ kind: 'hourBefore', at: new Date(due - settings.leadMinutes * 60000) });\n  // a whole-day task becomes overdue at midnight; tell the user at their morning time instead\n  if (settings.overdue) out.push({ kind: 'overdue', at: timed ? due : atLocal(day, settings.morningTime, 1) });\n  return out;\n}\n\n/** Reminders that should go out at `now` (not yet de-duplicated against the sent log). */\nexport function dueReminders(tasks, settings, now = new Date()) {\n  if (!settings.enabled) return [];"
+        }
+      ]
+    }
+  ]
+}

@@ -56,6 +56,7 @@ def draft_approval(catalog: dict, *, approve_all: bool = False) -> dict:
         "capabilities": {
             item["id"]: {
                 "title": item["title"],
+                **({"value": item["value"]} if item.get("value") else {}),
                 "effect": item["effect"],
                 "behavior": item["behavior"],
                 "requests": [f"{binding['method']} {binding['path']}" for binding in item["bindings"]],

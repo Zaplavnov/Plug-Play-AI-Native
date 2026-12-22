@@ -1,12 +1,12 @@
 # Runtime configuration for the Task Tracker example.
+# application and model were written by the workflow (integration/generate.py --config-output).
 application:
-  name: Task Tracker
-  description: Локальная доска задач с проектами, колонками, подзадачами и тегами.
-  base_url: http://127.0.0.1:1717
+  name: "TaskTracker"
+  description: "Локальное приложение для управления задачами и проектами с канбан-досками, временной шкалой и календарём. Позволяет задавать сроки и приоритеты, учитывать затраченное время, планировать работу в свободные часы и получать напоминания."
+  base_url: "http://127.0.0.1:1717"
 
 # Built by demo.sh, or by hand:
-#   pnp-approve package ../../../integration/tasktracker-integration.json approval.yaml \
-#     --catalog ../../../integration/tasktracker-catalog.json -o package.approved.json
+#   pnp-approve package package.json approval.yaml --catalog catalog.json -o package.approved.json
 package: package.approved.json
 
 model:

@@ -10,8 +10,8 @@ runtime="$here/../.."
 [ -d "$app/node_modules/pnp-ai-react" ] || { echo "Run 'npm install' in $app on the pnp-ai-patch branch first." >&2; exit 1; }
 
 cd "$runtime"
-uv run pnp-approve package ../integration/tasktracker-integration.json "$here/approval.yaml" \
-  --catalog ../integration/tasktracker-catalog.json -o "$here/package.approved.json"
+uv run pnp-approve package "$here/package.json" "$here/approval.yaml" \
+  --catalog "$here/catalog.json" -o "$here/package.approved.json"
 
 data="$(mktemp -d)"
 cleanup() { kill "$runtime_pid" "$app_pid" 2>/dev/null || true; rm -rf "$data"; }

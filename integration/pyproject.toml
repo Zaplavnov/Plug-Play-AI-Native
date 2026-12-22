@@ -7,3 +7,9 @@ dependencies = [
   "openai>=2,<3",
   "pydantic>=2,<3",
 ]
+
+[dependency-groups]
+dev = ["pytest>=8"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

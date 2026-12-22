@@ -39,15 +39,17 @@ uv run pytest
 Одобрение — этап workflow между разведкой и генерацией инструментов. Разведка предлагает, что ассистент мог бы делать в приложении (каталог возможностей). Разработчик решает, что из этого разрешено и на что нужно подтверждение пользователя. Инструменты генерируются только для одобренной части.
 
 ```bash
-# 1. Разведка: integration/discover.py -> catalog.json
-# 2. Файл одобрения; в нём правятся approved и confirmation
+# 1–2. Разведка и предложения: integration/survey.py, integration/propose.py -> catalog.json
+# 3. Файл одобрения; в нём правятся approved и confirmation
 uv run pnp-approve draft catalog.json -o approval.yaml
-# 3. Одобренная часть каталога идёт на генерацию инструментов
+#    Одобренная часть каталога идёт на генерацию инструментов
 uv run pnp-approve catalog catalog.json approval.yaml -o catalog.approved.json
-#    integration/manifest.py catalog.approved.json -> package.json
-# 4. Политика из файла одобрения переносится в пакет для движка
+# 4. integration/generate.py catalog.approved.json -> package.json и pnp.yaml
+#    Политика из файла одобрения переносится в пакет для движка
 uv run pnp-approve package package.json approval.yaml --catalog catalog.json -o package.approved.json
 ```
+
+Все этапы описаны в [`integration/README.md`](../integration/README.md).
 
 В черновике ничего не одобрено, а подтверждение стоит на всём, кроме чистого чтения. Файл одобрения привязан к каталогу по контрольной сумме: если разведка прошла заново, одобрять нужно заново. Шаг 4 проверяет, что пакет сгенерирован именно из одобренной части каталога. Движок запускает только одобренный пакет.
 
@@ -93,7 +95,7 @@ uv run pnp-serve examples/tasktracker/pnp.yaml
 
 Чат-виджет для приложения — [React SDK](../sdk/README.md).
 
-Тесты и примеры используют пакет [`integration/tasktracker-integration.json`](../integration/tasktracker-integration.json), полученный workflow интеграции на Task Tracker.
+Пример [`examples/tasktracker/`](examples/tasktracker) целиком получен workflow интеграции на Task Tracker: `survey.json`, `catalog.json`, `approval.yaml`, `package.json` и `pnp.yaml`. Тесты используют маленький пакет [`integration/tasktracker-integration.json`](../integration/tasktracker-integration.json) из первого прототипа.
 
 ## Оценка качества
 
@@ -104,7 +106,9 @@ uv run pnp-eval examples/tasktracker/pnp.yaml examples/tasktracker/evals.yaml \
   --app-dir /path/to/tasktracker --trials 3 -o report.json
 ```
 
-В наборе [`examples/tasktracker/evals.yaml`](examples/tasktracker/evals.yaml) восемь задач: чтение, изменение по id и по названию, защитное условие, отказ пользователя в подтверждении, просьба без подходящей операции и инъекция в названии задачи. Отчёт даёт `pass_rate` (доля успешных попыток) и `pass_k` (доля задач, решённых во всех k попытках), число вызовов инструментов, время и токены. Код возврата ненулевой, если хоть одна попытка не прошла, так что набор годится для CI.
+В наборе [`examples/tasktracker/evals.yaml`](examples/tasktracker/evals.yaml) пятнадцать задач: чтение, изменения по id и по названию, создание и настройка задачи, перенос, подзадачи, защитное условие, отказ пользователя в подтверждении, просьба без подходящей операции и инъекция в названии задачи. Отчёт даёт `pass_rate` (доля успешных попыток) и `pass_k` (доля задач, решённых во всех k попытках), число вызовов инструментов, время и токены. Код возврата ненулевой, если хоть одна попытка не прошла, так что набор годится для CI.
+
+Прогон на полностью сгенерированном пакете (24 инструмента, `gpt-6.1-sol`, 3 попытки на задачу): 44 из 45 попыток, `pass_rate` 0,978, `pass_k` 0,933. Единственный промах — в задаче «создай задачу и настрой её» агент один раз вместо действия спросил, в какую колонку её положить.
 
 ## Модель через ChatMock
 

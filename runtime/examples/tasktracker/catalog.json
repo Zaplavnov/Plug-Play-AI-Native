@@ -1,0 +1,1246 @@
+{
+  "model": "gpt-6.1-sol",
+  "schema_version": 1,
+  "commit": "9d593df33e2b5baba0b274cc3b0913ed6634df24",
+  "app": {
+    "name": "TaskTracker",
+    "description": "Локальное приложение для управления задачами и проектами с канбан-досками, временной шкалой и календарём. Позволяет задавать сроки и приоритеты, учитывать затраченное время, планировать работу в свободные часы и получать напоминания; данные хранятся в SQLite.",
+    "concepts": [
+      {
+        "name": "Проект",
+        "meaning": "Объединяет задачи и колонки собственной доски; поддерживает приоритет, теги и архивирование."
+      },
+      {
+        "name": "Колонка",
+        "meaning": "Настраиваемый этап работы над задачами внутри проекта, в том числе этап завершения."
+      },
+      {
+        "name": "Задача",
+        "meaning": "Карточка работы с описанием, заметкой, приоритетом, сроками, оценкой времени, тегами и возможностью повторения."
+      },
+      {
+        "name": "Подзадача",
+        "meaning": "Отдельный пункт выполнения внутри задачи."
+      },
+      {
+        "name": "Тег",
+        "meaning": "Метка для классификации и фильтрации проектов и задач."
+      },
+      {
+        "name": "Учёт времени",
+        "meaning": "Таймер задачи для регистрации времени, потраченного на работу."
+      },
+      {
+        "name": "Временная шкала",
+        "meaning": "Представление проектов и задач по датам начала и срокам завершения."
+      },
+      {
+        "name": "Календарный блок",
+        "meaning": "Зарезервированный промежуток времени для задачи, встречи или отсутствия; может повторяться."
+      },
+      {
+        "name": "Рабочие часы",
+        "meaning": "Настройки доступного времени и перерывов, используемые при планировании."
+      },
+      {
+        "name": "Предлагаемый план",
+        "meaning": "Распределение оставшейся работы по свободному времени с учётом приоритетов, сроков и оценок; сохраняется после создания блоков."
+      },
+      {
+        "name": "Напоминания",
+        "meaning": "Уведомления о предстоящих задачах и календарных блоках, включая браузерные push-уведомления."
+      }
+    ],
+    "authentication": "Аутентификация HTTP API не реализована: маршруты доступны без учётной записи или токена. По умолчанию сервер слушает 127.0.0.1. Заголовок x-client-id используется только для определения источника изменений, а не для проверки доступа."
+  },
+  "capabilities": [
+    {
+      "id": "show_home",
+      "title": "Показать сводку работы и ближайшие сроки",
+      "kind": "atomic",
+      "effect": "read",
+      "bindings": [
+        {
+          "method": "GET",
+          "path": "/api/home",
+          "inputs": "Параметров нет. Ответ: Объект {projects, dueSoon, tags}. projects содержит реквизиты проектов, tags и stats: total, done, open, overdue, dueToday, dueWeek, completedThisWeek, estimateLeft, estimatedOpen, tracked, lastActivity и columns со счётчиками задач. dueSoon содержит данные задач, subtasks, tags, columnName и project {id, name, icon, color}. tags — массив {id, name, color, tasks, projects}, где последние два поля являются счётчиками."
+        }
+      ],
+      "inputs": [],
+      "behavior": "Выполнить запрос без параметров. Показать проекты со статистикой, dueSoon и теги. Предупредить, что dueSoon содержит максимум 12 задач, включает просроченные и не охватывает скрытые колонки и архивные проекты.",
+      "value": "Быстро понять состояние работы и увидеть ближайшие обязательства.",
+      "uncertainty": [
+        "Единица поля tracked в статистике не подтверждена.",
+        "В приведённых диапазонах доказательств не раскрыты единицы поля tracked."
+      ],
+      "evidence": [
+        {
+          "path": "server/index.js",
+          "start": 93,
+          "end": 99,
+          "excerpt": "app.post('/api/push/unsubscribe', async (req) => store.deletePushSubscription(req.body?.endpoint));\napp.post('/api/push/test', async () => reminders.test());\n\napp.get('/api/home', async () => ({ projects: store.listProjects(), dueSoon: store.dueSoon({ days: 7, limit: 12 }), tags: store.listTags() }));\n\napp.get('/api/tags', async () => store.listTags());\napp.get('/api/timeline', async () => store.timeline());"
+        },
+        {
+          "path": "server/db.js",
+          "start": 964,
+          "end": 1002,
+          "excerpt": "  return projects.map((p) => {\n    const st = stats.get(p.id);\n    return {\n      ...p,\n      stats: {\n        total: st.total,\n        done: st.done,\n        open: st.total - st.done,\n        overdue: st.overdue,\n        dueToday: st.dueToday,\n        dueWeek: st.dueWeek,\n        completedThisWeek: st.completedThisWeek,\n        estimateLeft: st.estimateLeft,\n        estimatedOpen: st.estimatedOpen,\n        tracked: st.tracked,\n        lastActivity: st.lastActivity,\n        columns: columns\n          .filter((c) => c.projectId === p.id)\n          .map((c) => ({ id: c.id, name: c.name, color: c.color, isDone: c.isDone, hidden: c.hidden, count: st.byColumn.get(c.id) || 0 })),\n      },\n    };\n  });\n}\n\n/** Open tasks due within `days` (overdue included) across every active project, soonest first. */\nexport function dueSoon({ days = 7, limit = 12 } = {}) {\n  const until = localDate(new Date(Date.now() + days * 86400000)) + 'T23:59:59.999Z';\n  const rows = q(\n    `SELECT t.*, c.name AS column_name, p.id AS project_id, p.name AS project_name, p.icon AS project_icon, p.color AS project_color\n     FROM tasks t JOIN columns c ON c.id = t.column_id JOIN projects p ON p.id = c.project_id\n     WHERE t.archived = 0 AND p.archived = 0 AND c.is_done = 0 AND c.hidden = 0 AND t.due_at IS NOT NULL AND t.due_at <= ?\n     ORDER BY t.due_at LIMIT ?`\n  ).all(until, Math.min(Number(limit) || 12, 100));\n  return withSubtasks(rows).map((t, i) => ({\n    ...t,\n    columnName: rows[i].column_name,\n    project: { id: rows[i].project_id, name: rows[i].project_name, icon: rows[i].project_icon, color: rows[i].project_color },\n  }));\n}"
+        },
+        {
+          "path": "server/db.js",
+          "start": 1148,
+          "end": 1155,
+          "excerpt": "export function listTags() {\n  return q(\n    `SELECT g.id, g.name, g.color,\n       (SELECT COUNT(*) FROM task_tags tt JOIN tasks t ON t.id = tt.task_id WHERE tt.tag_id = g.id AND t.archived = 0) AS tasks,\n       (SELECT COUNT(*) FROM project_tags pt JOIN projects p ON p.id = pt.project_id WHERE pt.tag_id = g.id AND p.archived = 0) AS projects\n     FROM tags g ORDER BY g.name COLLATE NOCASE`\n  ).all().map((r) => ({ id: r.id, name: r.name, color: r.color, tasks: r.tasks, projects: r.projects }));\n}"
+        }
+      ]
+    },
+    {
+      "id": "show_projects",
+      "title": "Показать проекты и их показатели",
+      "kind": "atomic",
+      "effect": "read",
+      "bindings": [
+        {
+          "method": "GET",
+          "path": "/api/projects",
+          "inputs": "Параметров нет. Ответ: Массив проектов: id, name, icon, color, description, priority, hourlyRate, currency, position, archived, createdAt, updatedAt, tags. Поле stats содержит total, done, open, overdue, dueToday, dueWeek, completedThisWeek, estimateLeft, estimatedOpen, tracked, lastActivity и columns. В columns: id, name, color, isDone, hidden, count. estimateLeft — сумма оценок незавершённых задач в минутах; estimatedOpen — число таких задач с ненулевой оценкой; tracked — сумма time_spent."
+        }
+      ],
+      "inputs": [],
+      "behavior": "Получить полный список проектов без параметров. Показать архивный статус, теги и статистику; отметить, что статистика включает неархивные задачи скрытых колонок.",
+      "value": "Найти проект и оценить его загрузку и прогресс.",
+      "uncertainty": [
+        "Единица поля tracked не подтверждена.",
+        "Единица измерения tracked не установлена по прочитанным участкам."
+      ],
+      "evidence": [
+        {
+          "path": "server/index.js",
+          "start": 100,
+          "end": 104,
+          "excerpt": "app.patch('/api/tags/:id', async (req) => store.updateTag(id(req), req.body));\napp.delete('/api/tags/:id', async (req) => store.deleteTag(id(req)));\napp.get('/api/projects', async () => store.listProjects());\napp.post('/api/projects', async (req, reply) => reply.code(201).send(store.createProject(req.body)));\napp.get('/api/projects/:id/board', async (req) => store.getBoard(id(req)));"
+        },
+        {
+          "path": "server/db.js",
+          "start": 915,
+          "end": 954,
+          "excerpt": "export function listProjects({ includeArchived = true } = {}) {\n  const projects = q(`SELECT * FROM projects ${includeArchived ? '' : 'WHERE archived = 0'} ORDER BY archived, position`).all().map(mapProject);\n  const projectTags = tagsFor('project_tags', 'project_id', projects.map((p) => p.id));\n  for (const p of projects) p.tags = projectTags.get(p.id) || [];\n  const columns = listColumns();\n  const colById = new Map(columns.map((c) => [c.id, c]));\n  const tasks = q('SELECT column_id, due_at, due_has_time, completed_at, updated_at, estimate_minutes, time_spent FROM tasks WHERE archived = 0').all();\n  const today = localDate();\n  const nowIso = now();\n  const weekEnd = localDate(new Date(Date.now() + 7 * 86400000));\n  const weekAgo = new Date(Date.now() - 7 * 86400000).toISOString();\n\n  const stats = new Map(\n    projects.map((p) => [\n      p.id,\n      {\n        total: 0,\n        done: 0,\n        overdue: 0,\n        dueToday: 0,\n        dueWeek: 0,\n        completedThisWeek: 0,\n        estimateLeft: 0,\n        estimatedOpen: 0,\n        tracked: 0,\n        lastActivity: p.updatedAt,\n        byColumn: new Map(columns.filter((c) => c.projectId === p.id).map((c) => [c.id, 0])),\n      },\n    ])\n  );\n  for (const t of tasks) {\n    const col = colById.get(t.column_id);\n    const st = col && stats.get(col.projectId);\n    if (!st) continue;\n    st.total++;\n    st.tracked += t.time_spent || 0;\n    st.byColumn.set(col.id, (st.byColumn.get(col.id) || 0) + 1);\n    if (t.updated_at > st.lastActivity) st.lastActivity = t.updated_at;\n    if (!col.isDone && t.estimate_minutes) (st.estimateLeft += t.estimate_minutes), st.estimatedOpen++;\n    if (col.isDone) {"
+        },
+        {
+          "path": "server/db.js",
+          "start": 955,
+          "end": 985,
+          "excerpt": "      st.done++;\n      if (t.completed_at && t.completed_at >= weekAgo) st.completedThisWeek++;\n      continue;\n    }\n    const due = dueState(t, today, nowIso, weekEnd);\n    if (due === 'overdue') st.overdue++;\n    if (due === 'today') st.dueToday++;\n    if (due === 'overdue' || due === 'today' || due === 'week') st.dueWeek++;\n  }\n  return projects.map((p) => {\n    const st = stats.get(p.id);\n    return {\n      ...p,\n      stats: {\n        total: st.total,\n        done: st.done,\n        open: st.total - st.done,\n        overdue: st.overdue,\n        dueToday: st.dueToday,\n        dueWeek: st.dueWeek,\n        completedThisWeek: st.completedThisWeek,\n        estimateLeft: st.estimateLeft,\n        estimatedOpen: st.estimatedOpen,\n        tracked: st.tracked,\n        lastActivity: st.lastActivity,\n        columns: columns\n          .filter((c) => c.projectId === p.id)\n          .map((c) => ({ id: c.id, name: c.name, color: c.color, isDone: c.isDone, hidden: c.hidden, count: st.byColumn.get(c.id) || 0 })),\n      },\n    };\n  });"
+        }
+      ]
+    },
+    {
+      "id": "show_project_board",
+      "title": "Открыть доску проекта",
+      "kind": "atomic",
+      "effect": "read",
+      "bindings": [
+        {
+          "method": "GET",
+          "path": "/api/projects/:id/board",
+          "inputs": "Параметры: id (path, integer, обязателен): Идентификатор проекта; обработчик преобразует значение через Number.. Ответ: Объект {project, columns, tasks, tags}. project — данные проекта; columns — его колонки; tasks — неархивные задачи с дополнительными данными из withSubtasks; tags — список объектов id, name, color, tasks, projects с количествами неархивных объектов, использующих тег."
+        }
+      ],
+      "inputs": [
+        {
+          "name": "project_id",
+          "type": "integer",
+          "description": "Идентификатор проекта."
+        }
+      ],
+      "behavior": "Подставить project_id в путь :id. Показать проект, колонки и неархивные задачи. Отметить скрытые колонки; справочник tags относится ко всему приложению.",
+      "value": "Просмотреть задачи проекта по этапам работы.",
+      "uncertainty": [
+        "Полный состав обогащённых задач и поведение при отсутствии проекта не установлены.",
+        "Полные реализации getProject, listColumns и withSubtasks не прочитаны; точные поля колонок и обогащённых задач, а также ошибка для отсутствующего проекта не установлены."
+      ],
+      "evidence": [
+        {
+          "path": "server/index.js",
+          "start": 100,
+          "end": 104,
+          "excerpt": "app.patch('/api/tags/:id', async (req) => store.updateTag(id(req), req.body));\napp.delete('/api/tags/:id', async (req) => store.deleteTag(id(req)));\napp.get('/api/projects', async () => store.listProjects());\napp.post('/api/projects', async (req, reply) => reply.code(201).send(store.createProject(req.body)));\napp.get('/api/projects/:id/board', async (req) => store.getBoard(id(req)));"
+        },
+        {
+          "path": "server/db.js",
+          "start": 620,
+          "end": 627,
+          "excerpt": "export function getBoard(projectId = defaultProjectId()) {\n  const project = getProject(projectId);\n  const columns = listColumns(project.id);\n  const tasks = withSubtasks(\n    q('SELECT t.* FROM tasks t JOIN columns c ON c.id = t.column_id WHERE t.archived = 0 AND c.project_id = ? ORDER BY t.column_id, t.position').all(project.id)\n  );\n  return { project, columns, tasks, tags: listTags() };\n}"
+        },
+        {
+          "path": "server/db.js",
+          "start": 1148,
+          "end": 1154,
+          "excerpt": "export function listTags() {\n  return q(\n    `SELECT g.id, g.name, g.color,\n       (SELECT COUNT(*) FROM task_tags tt JOIN tasks t ON t.id = tt.task_id WHERE tt.tag_id = g.id AND t.archived = 0) AS tasks,\n       (SELECT COUNT(*) FROM project_tags pt JOIN projects p ON p.id = pt.project_id WHERE pt.tag_id = g.id AND p.archived = 0) AS projects\n     FROM tags g ORDER BY g.name COLLATE NOCASE`\n  ).all().map((r) => ({ id: r.id, name: r.name, color: r.color, tasks: r.tasks, projects: r.projects }));"
+        }
+      ]
+    },
+    {
+      "id": "show_tasks",
+      "title": "Показать список задач",
+      "kind": "atomic",
+      "effect": "read",
+      "bindings": [
+        {
+          "method": "GET",
+          "path": "/api/tasks",
+          "inputs": "Параметры: project (query, string, необязателен): Идентификатор или название проекта. Для названия выбирается первое совпадение: точное, затем по началу, затем по вхождению нормализованного имени. Без параметра поиск не ограничен проектом.; column (query, string, необязателен): Идентификатор или название колонки. Название ищется в указанном проекте либо проекте по умолчанию; числовой идентификатор разрешается независимо от проекта.; q (query, string, необязателен): Поиск SQL LIKE по названию, описанию, заметке, названиям подзадач и тегам. Символы % и _ не экранируются.; tag (query, string, необязателен): Фильтр по имени тега после нормализации: удаление начальных #, обрезка и свёртка пробелов. Непустое имя до 40 символов без запятых.; archived (query, string, необязателен): Строка true — только архивные задачи; all — любые; false, отсутствие и остальные значения — только неархивные.; dueWithinDays (query, number, необязателен): Верхняя граница срока: текущее время плюс указанное число суток по 86400000 мс. Включает просроченные задачи; нижней границы нет. Допускаемый диапазон явно не проверяется.; overdue (query, string, необязателен): Только строка true включает фильтр просроченных задач; остальные значения выключают.; limit (query, integer, необязателен): Максимум результатов. По умолчанию 200; преобразуется в число, ноль и нечисловое значение заменяются на 200, сверху ограничивается 1000. Нижняя граница и целочисленность явно не проверяются.. Ответ: Массив задач: id, columnId, title, description, note, priority, startAt, estimateMinutes (минуты), repeat, dueAt, dueHasTime, timeSpent, timerStartedAt, position, archived, archivedAt, completedAt, createdAt, updatedAt, subtasks, tags. Подзадача содержит id, taskId, title, done, position; tags — имена тегов."
+        }
+      ],
+      "inputs": [],
+      "behavior": "Вызвать без query-параметров. Показать полученные неархивные задачи с подзадачами и тегами. Предупредить об ограничении по умолчанию в 200 записей и о возможном включении задач архивных проектов и скрытых колонок; не представлять результат как полный поиск.",
+      "value": "Просмотреть доступную общую выборку задач.",
+      "uncertainty": [
+        "Единица timeSpent и полный набор значений repeat не установлены в прочитанном коде.",
+        "Для некорректных dueWithinDays и limit нет явной доменной валидации; стабильный контракт ошибки не установлен."
+      ],
+      "evidence": [
+        {
+          "path": "server/index.js",
+          "start": 109,
+          "end": 121,
+          "excerpt": "app.get('/api/tasks', async (req) => {\n  const { project, column, q, tag, archived, dueWithinDays, overdue, limit } = req.query;\n  const projectId = project ? store.resolveProject(project).id : undefined;\n  return store.listTasks({\n    projectId,\n    columnId: column ? store.resolveColumn(column, projectId).id : undefined,\n    query: q,\n    tag,\n    archived: archived === 'all' ? 'all' : archived === 'true',\n    dueWithinDays: dueWithinDays != null ? Number(dueWithinDays) : undefined,\n    overdue: overdue === 'true',\n    limit,\n  });"
+        },
+        {
+          "path": "server/db.js",
+          "start": 639,
+          "end": 668,
+          "excerpt": "export function listTasks({ projectId, columnId, query, tag, archived = false, dueWithinDays, overdue, limit = 200 } = {}) {\n  const where = [];\n  const vals = [];\n  if (projectId != null) where.push('column_id IN (SELECT id FROM columns WHERE project_id = ?)'), vals.push(Number(projectId));\n  if (archived !== 'all') where.push('archived = ?'), vals.push(archived ? 1 : 0);\n  if (columnId != null) where.push('column_id = ?'), vals.push(Number(columnId));\n  if (query) {\n    where.push(\n      `(title LIKE ? OR description LIKE ? OR note LIKE ? OR EXISTS (SELECT 1 FROM subtasks s WHERE s.task_id = tasks.id AND s.title LIKE ?)\n        OR EXISTS (SELECT 1 FROM task_tags tt JOIN tags g ON g.id = tt.tag_id WHERE tt.task_id = tasks.id AND g.name LIKE ?))`\n    );\n    const like = `%${query}%`;\n    vals.push(like, like, like, like, like);\n  }\n  if (tag) {\n    where.push('EXISTS (SELECT 1 FROM task_tags tt JOIN tags g ON g.id = tt.tag_id WHERE tt.task_id = tasks.id AND g.name = ?)');\n    vals.push(tagName(tag));\n  }\n  if (dueWithinDays != null || overdue) {\n    where.push('due_at IS NOT NULL');\n    where.push('column_id NOT IN (SELECT id FROM columns WHERE is_done = 1)');\n    if (dueWithinDays != null) {\n      const until = new Date(Date.now() + Number(dueWithinDays) * 86400000).toISOString();\n      where.push('due_at <= ?'), vals.push(until);\n    }\n    if (overdue) where.push('((due_has_time = 0 AND due_at < ?) OR (due_has_time = 1 AND due_at < ?))'), vals.push(localDate(), now());\n  }\n  const order = archived === true ? 'archived_at DESC' : dueWithinDays != null || overdue ? 'due_at, position' : 'column_id, position';\n  const sql = `SELECT * FROM tasks ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY ${order} LIMIT ?`;\n  return withSubtasks(q(sql).all(...vals, Math.min(Number(limit) || 200, 1000)));"
+        },
+        {
+          "path": "server/db.js",
+          "start": 364,
+          "end": 402,
+          "excerpt": "function mapTask(r, subtasks = [], tags = []) {\n  return (\n    r && {\n      id: r.id,\n      columnId: r.column_id,\n      title: r.title,\n      description: r.description,\n      note: r.note,\n      priority: r.priority,\n      startAt: r.start_at ?? null,\n      estimateMinutes: r.estimate_minutes ?? null,\n      repeat: r.repeat ?? null,\n      dueAt: r.due_at,\n      dueHasTime: !!r.due_has_time,\n      timeSpent: r.time_spent,\n      timerStartedAt: r.timer_started_at,\n      position: r.position,\n      archived: !!r.archived,\n      archivedAt: r.archived_at,\n      completedAt: r.completed_at,\n      createdAt: r.created_at,\n      updatedAt: r.updated_at,\n      subtasks,\n      tags,\n    }\n  );\n}\n\nfunction withSubtasks(rows) {\n  if (!rows.length) return [];\n  const ids = rows.map((r) => r.id);\n  const subs = q(`SELECT * FROM subtasks WHERE task_id IN (SELECT value FROM json_each(?)) ORDER BY position`).all(JSON.stringify(ids));\n  const byTask = new Map();\n  for (const s of subs) {\n    if (!byTask.has(s.task_id)) byTask.set(s.task_id, []);\n    byTask.get(s.task_id).push(mapSubtask(s));\n  }\n  const tags = tagsFor('task_tags', 'task_id', ids);\n  return rows.map((r) => mapTask(r, byTask.get(r.id) || [], tags.get(r.id) || []));"
+        }
+      ]
+    },
+    {
+      "id": "show_task",
+      "title": "Показать подробности задачи",
+      "kind": "atomic",
+      "effect": "read",
+      "bindings": [
+        {
+          "method": "GET",
+          "path": "/api/tasks/:id",
+          "inputs": "Параметры: id (path, integer, обязателен): Идентификатор задачи; преобразуется в число.. Ответ: Объект задачи: id, columnId, title, description, note, priority, startAt, estimateMinutes (минуты), repeat, dueAt, dueHasTime, timeSpent, timerStartedAt, position, archived, archivedAt, completedAt, createdAt, updatedAt, subtasks и tags. Подзадачи содержат id, taskId, title, done, position; tags — массив имён тегов."
+        }
+      ],
+      "inputs": [
+        {
+          "name": "task_id",
+          "type": "integer",
+          "description": "Идентификатор задачи."
+        }
+      ],
+      "behavior": "Передать task_id в путь :id. Показать поля задачи, подзадачи, теги и состояние таймера; чтение доступно также для архивных задач.",
+      "value": "Получить полную карточку перед работой или изменением.",
+      "uncertainty": [
+        "Единица timeSpent и полный набор значений repeat не установлены в прочитанном коде."
+      ],
+      "evidence": [
+        {
+          "path": "server/index.js",
+          "start": 123,
+          "end": 123,
+          "excerpt": "app.get('/api/tasks/:id', async (req) => store.getTask(id(req)));"
+        },
+        {
+          "path": "server/db.js",
+          "start": 629,
+          "end": 632,
+          "excerpt": "export function getTask(id) {\n  const row = q('SELECT * FROM tasks WHERE id = ?').get(Number(id));\n  if (!row) throw new AppError(404, `Task ${id} not found`);\n  return withSubtasks([row])[0];"
+        },
+        {
+          "path": "server/db.js",
+          "start": 364,
+          "end": 402,
+          "excerpt": "function mapTask(r, subtasks = [], tags = []) {\n  return (\n    r && {\n      id: r.id,\n      columnId: r.column_id,\n      title: r.title,\n      description: r.description,\n      note: r.note,\n      priority: r.priority,\n      startAt: r.start_at ?? null,\n      estimateMinutes: r.estimate_minutes ?? null,\n      repeat: r.repeat ?? null,\n      dueAt: r.due_at,\n      dueHasTime: !!r.due_has_time,\n      timeSpent: r.time_spent,\n      timerStartedAt: r.timer_started_at,\n      position: r.position,\n      archived: !!r.archived,\n      archivedAt: r.archived_at,\n      completedAt: r.completed_at,\n      createdAt: r.created_at,\n      updatedAt: r.updated_at,\n      subtasks,\n      tags,\n    }\n  );\n}\n\nfunction withSubtasks(rows) {\n  if (!rows.length) return [];\n  const ids = rows.map((r) => r.id);\n  const subs = q(`SELECT * FROM subtasks WHERE task_id IN (SELECT value FROM json_each(?)) ORDER BY position`).all(JSON.stringify(ids));\n  const byTask = new Map();\n  for (const s of subs) {\n    if (!byTask.has(s.task_id)) byTask.set(s.task_id, []);\n    byTask.get(s.task_id).push(mapSubtask(s));\n  }\n  const tags = tagsFor('task_tags', 'task_id', ids);\n  return rows.map((r) => mapTask(r, byTask.get(r.id) || [], tags.get(r.id) || []));"
+        }
+      ]
+    },
+    {
+      "id": "show_timeline",
+      "title": "Показать временную шкалу",
+      "kind": "atomic",
+      "effect": "read",
+      "bindings": [
+        {
+          "method": "GET",
+          "path": "/api/timeline",
+          "inputs": "Параметров нет. Ответ: Объект {projects, tasks}. Проекты содержат id, name, icon, color, description, priority, hourlyRate, currency, position, archived, createdAt, updatedAt, tags, columns и undated. Колонки содержат id, projectId, name, color, position, hidden, isDone. Задачи содержат id, columnId, title, description, note, priority, startAt, estimateMinutes, repeat, dueAt, dueHasTime, timeSpent, timerStartedAt, position, archived, archivedAt, completedAt, createdAt, updatedAt, subtasks и tags. Подзадачи включают id, taskId, title, done, position."
+        }
+      ],
+      "inputs": [],
+      "behavior": "Получить временную шкалу без параметров. Показать датированные задачи, проекты и число undated. Предупредить, что tasks может содержать задачи архивных проектов, отсутствующих в projects, а старые завершённые задачи частично исключаются.",
+      "value": "Оценить сроки проектов и увидеть работу без дедлайна.",
+      "uncertainty": [
+        "Точный формат всех временных полей ответа не подтверждён.",
+        "Единицы timeSpent и точный формат всех временных полей не установлены по прочитанным преобразователям ответа."
+      ],
+      "evidence": [
+        {
+          "path": "server/index.js",
+          "start": 96,
+          "end": 99,
+          "excerpt": "app.get('/api/home', async () => ({ projects: store.listProjects(), dueSoon: store.dueSoon({ days: 7, limit: 12 }), tags: store.listTags() }));\n\napp.get('/api/tags', async () => store.listTags());\napp.get('/api/timeline', async () => store.timeline());"
+        },
+        {
+          "path": "server/db.js",
+          "start": 481,
+          "end": 504,
+          "excerpt": "export function timeline() {\n  const projects = q('SELECT * FROM projects WHERE archived = 0 ORDER BY position').all().map(mapProject);\n  const projectTags = tagsFor('project_tags', 'project_id', projects.map((p) => p.id));\n  const columns = listColumns().filter((c) => !c.hidden);\n  const since = new Date(Date.now() - 60 * 86400000).toISOString();\n  const rows = q(\n    `SELECT t.* FROM tasks t JOIN columns c ON c.id = t.column_id\n     WHERE t.archived = 0 AND c.hidden = 0 AND t.due_at IS NOT NULL AND (c.is_done = 0 OR t.completed_at IS NULL OR t.completed_at >= ?)\n     ORDER BY t.due_at`\n  ).all(since);\n  const undated = q(\n    `SELECT c.project_id AS pid, COUNT(*) AS n FROM tasks t JOIN columns c ON c.id = t.column_id\n     WHERE t.archived = 0 AND c.hidden = 0 AND c.is_done = 0 AND t.due_at IS NULL GROUP BY c.project_id`\n  ).all();\n  const tasks = withSubtasks(rows);\n  return {\n    projects: projects.map((p) => ({\n      ...p,\n      tags: projectTags.get(p.id) || [],\n      columns: columns.filter((c) => c.projectId === p.id),\n      undated: undated.find((u) => u.pid === p.id)?.n ?? 0,\n    })),\n    tasks,\n  };"
+        },
+        {
+          "path": "server/db.js",
+          "start": 364,
+          "end": 403,
+          "excerpt": "function mapTask(r, subtasks = [], tags = []) {\n  return (\n    r && {\n      id: r.id,\n      columnId: r.column_id,\n      title: r.title,\n      description: r.description,\n      note: r.note,\n      priority: r.priority,\n      startAt: r.start_at ?? null,\n      estimateMinutes: r.estimate_minutes ?? null,\n      repeat: r.repeat ?? null,\n      dueAt: r.due_at,\n      dueHasTime: !!r.due_has_time,\n      timeSpent: r.time_spent,\n      timerStartedAt: r.timer_started_at,\n      position: r.position,\n      archived: !!r.archived,\n      archivedAt: r.archived_at,\n      completedAt: r.completed_at,\n      createdAt: r.created_at,\n      updatedAt: r.updated_at,\n      subtasks,\n      tags,\n    }\n  );\n}\n\nfunction withSubtasks(rows) {\n  if (!rows.length) return [];\n  const ids = rows.map((r) => r.id);\n  const subs = q(`SELECT * FROM subtasks WHERE task_id IN (SELECT value FROM json_each(?)) ORDER BY position`).all(JSON.stringify(ids));\n  const byTask = new Map();\n  for (const s of subs) {\n    if (!byTask.has(s.task_id)) byTask.set(s.task_id, []);\n    byTask.get(s.task_id).push(mapSubtask(s));\n  }\n  const tags = tagsFor('task_tags', 'task_id', ids);\n  return rows.map((r) => mapTask(r, byTask.get(r.id) || [], tags.get(r.id) || []));\n}"
+        }
+      ]
+    },
+    {
+      "id": "create_project",
+      "title": "Создать проект",
+      "kind": "atomic",
+      "effect": "write",
+      "bindings": [
+        {
+          "method": "POST",
+          "path": "/api/projects",
+          "inputs": "Параметры: name (body, string, обязателен): Название проекта, обязательный текст длиной не более 80 символов.; icon (body, string, необязателен): Значок, обязательный непустой текст при передаче, максимум 16 символов; по умолчанию 📋.; color (body, string, необязателен): Цвет: slate, blue, teal, green, amber, orange, rose, violet. По умолчанию blue; неизвестное значение также заменяется на blue.; description (body, string, необязателен): Описание, максимум 280 символов; по умолчанию пустая строка.; priority (body, string, необязателен): Приоритет: none, low, medium, high, urgent; по умолчанию none.; hourlyRate (body, number, необязателен): Почасовая ставка в единицах currency за час, от 0 до 100000 включительно. Отсутствие, null, пустая строка и ноль сохраняются как null; код также допускает значения, преобразуемые в число.; currency (body, string, необязателен): Трёхбуквенный код валюты; пробелы по краям удаляются, буквы переводятся в верхний регистр. Допускается любая последовательность из трёх латинских букв, по умолчанию USD.; tags (body, array, необязателен): Названия тегов, по умолчанию []. Не более 20 различных имён без учёта регистра. Имена нормализуются удалением начальных # и лишних пробелов; длина 1–40 символов, запятые запрещены.; copyColumnsFrom (body, integer, необязателен): Идентификатор проекта, из которого копируются названия, цвета и признаки завершённости и скрытости колонок. При отсутствии или null используются стандартные колонки.. Ответ: Созданный проект: id, name, icon, color, description, priority, hourlyRate, currency, position, archived, createdAt, updatedAt; результат получает через getProject."
+        }
+      ],
+      "inputs": [
+        {
+          "name": "name",
+          "type": "string",
+          "description": "Непустое название проекта, до 80 символов."
+        }
+      ],
+      "behavior": "Передать name в одноимённое поле тела. Остальные поля не отправлять: сервер создаст проект со стандартными колонками и настройками по умолчанию.",
+      "value": "Начать отдельное направление работы.",
+      "uncertainty": [
+        "Состав стандартных колонок не установлен.",
+        "Состав стандартных колонок и полная реализация getProject не были прочитаны.",
+        "Точная нормализация текстовых полей функцией cleanText и полный состав возвращаемого getProject объекта не установлены."
+      ],
+      "evidence": [
+        {
+          "path": "server/index.js",
+          "start": 100,
+          "end": 104,
+          "excerpt": "app.patch('/api/tags/:id', async (req) => store.updateTag(id(req), req.body));\napp.delete('/api/tags/:id', async (req) => store.deleteTag(id(req)));\napp.get('/api/projects', async () => store.listProjects());\napp.post('/api/projects', async (req, reply) => reply.code(201).send(store.createProject(req.body)));\napp.get('/api/projects/:id/board', async (req) => store.getBoard(id(req)));"
+        },
+        {
+          "path": "server/db.js",
+          "start": 1004,
+          "end": 1027,
+          "excerpt": "export function createProject({ name, icon = '📋', color = 'blue', description = '', priority = 'none', hourlyRate, currency = 'USD', tags = [], copyColumnsFrom } = {}) {\n  return tx(() => {\n    const { m } = q('SELECT COALESCE(MAX(position), 0) AS m FROM projects').get();\n    if (!PRIORITIES.includes(priority)) throw new AppError(400, `priority must be one of ${PRIORITIES.join(', ')}`);\n    const id = Number(\n      q('INSERT INTO projects (name, icon, color, description, priority, hourly_rate, currency, position) VALUES (?, ?, ?, ?, ?, ?, ?, ?)').run(\n        cleanText(name, 'name', { max: 80, required: true }),\n        cleanText(icon, 'icon', { max: 16, required: true }),\n        COLORS.includes(color) ? color : 'blue',\n        cleanText(description, 'description', { max: 280 }),\n        priority,\n        cleanRate(hourlyRate),\n        cleanCurrency(currency),\n        m + 1024\n      ).lastInsertRowid\n    );\n    const template =\n      copyColumnsFrom != null ? listColumns(getProject(copyColumnsFrom).id).map((c) => [c.name, c.color, c.isDone ? 1 : 0, c.hidden ? 1 : 0]) : DEFAULT_COLUMNS.map((c) => [...c, 0]);\n    template.forEach(([colName, colColor, isDone, hidden], i) =>\n      q('INSERT INTO columns (project_id, name, color, position, is_done, hidden) VALUES (?, ?, ?, ?, ?, ?)').run(id, colName, colColor, (i + 1) * 1024, isDone, hidden)\n    );\n    if (tags?.length) setTags('project_tags', 'project_id', id, tags);\n    return getProject(id);\n  });"
+        },
+        {
+          "path": "server/db.js",
+          "start": 447,
+          "end": 458,
+          "excerpt": "function cleanRate(v) {\n  if (v == null || v === '') return null;\n  const n = Number(v);\n  if (!Number.isFinite(n) || n < 0 || n > 100000) throw new AppError(400, 'The hourly rate must be a number between 0 and 100,000');\n  return n || null;\n}\n\nfunction cleanCurrency(v) {\n  const c = String(v ?? '').trim().toUpperCase();\n  if (!/^[A-Z]{3}$/.test(c)) throw new AppError(400, 'Currency must be a 3-letter code like USD, EUR or INR');\n  return c;\n}"
+        }
+      ]
+    },
+    {
+      "id": "create_task",
+      "title": "Создать задачу в колонке",
+      "kind": "atomic",
+      "effect": "write",
+      "bindings": [
+        {
+          "method": "POST",
+          "path": "/api/tasks",
+          "inputs": "Параметры: title (body, string, обязателен): Название: непустое после удаления крайних пробелов, максимум 500 символов.; description (body, string, необязателен): Описание, максимум 20000 символов; null превращается в пустую строку.; note (body, string, необязателен): Заметка, максимум 20000 символов; null превращается в пустую строку.; projectId (body, integer, необязателен): Идентификатор проекта для выбора колонки по умолчанию. При наличии columnId не используется.; columnId (body, integer, необязателен): Идентификатор существующей колонки назначения.; priority (body, string, необязателен): Приоритет: none, low, medium, high, urgent; по умолчанию none.; startAt (body, string, необязателен): Дата начала YYYY-MM-DD; также принимается дата со временем с преобразованием в локальную дату. null или пустая строка убирают дату.; dueAt (body, string, необязателен): Срок: YYYY-MM-DD либо дата и время ISO. null или пустая строка означают отсутствие срока.; estimateMinutes (body, number, необязателен): Оценка в минутах, округляется до целого; неотрицательная, максимум 60 рабочих дней. null, пустая строка или 0 убирают оценку.; repeat (body, string, необязателен): Повторение: daily, weekdays, weekly, biweekly, monthly, yearly. null и пустая строка отключают; принимаются также английские названия и синонимы.; subtasks (body, array, необязателен): Список названий подзадач в порядке следования; пустые после преобразования в строку пропускаются, остальные ограничены 500 символами. По умолчанию [].; tags (body, array, необязателен): Список названий тегов, по умолчанию []; дубликаты без учёта регистра объединяются.; placement (body, string, необязателен): Положение среди неархивных задач колонки: top — в начале; любое другое значение — в конце. По умолчанию bottom.. Ответ: HTTP 201 и объект задачи: id, columnId, title, description, note, priority, startAt, dueAt, dueHasTime, estimateMinutes, repeat, timeSpent, timerStartedAt, position, archived, archivedAt, completedAt, createdAt, updatedAt, subtasks, tags."
+        }
+      ],
+      "inputs": [
+        {
+          "name": "column_id",
+          "type": "integer",
+          "description": "Идентификатор колонки назначения."
+        },
+        {
+          "name": "title",
+          "type": "string",
+          "description": "Непустое название задачи, до 500 символов."
+        }
+      ],
+      "behavior": "Передать column_id как columnId, title как title. Остальные поля не отправлять; задача добавляется в конец колонки. Предупредить, что в завершающей колонке задача сразу получает completedAt.",
+      "value": "Быстро добавить новую карточку на нужный этап.",
+      "uncertainty": [
+        "Точное числовое ограничение оценки в минутах и ограничения длины и количества тегов не установлены по прочитанным фрагментам.",
+        "Полный набор синонимов repeat приведён в shared/repeat.js; здесь перечислены основные значения.",
+        "Правило выбора проекта по умолчанию не установлено."
+      ],
+      "evidence": [
+        {
+          "path": "server/index.js",
+          "start": 123,
+          "end": 128,
+          "excerpt": "app.get('/api/tasks/:id', async (req) => store.getTask(id(req)));\napp.post('/api/tasks', async (req, reply) => reply.code(201).send(store.createTask(req.body)));\napp.patch('/api/tasks/:id', async (req) => store.updateTask(id(req), req.body));\napp.delete('/api/tasks/:id', async (req) => store.deleteTask(id(req)));\napp.post('/api/tasks/:id/move', async (req) => store.moveTask(id(req), req.body));\napp.post('/api/tasks/:id/complete', async (req) => store.completeTask(id(req)));"
+        },
+        {
+          "path": "server/db.js",
+          "start": 671,
+          "end": 710,
+          "excerpt": "function defaultColumnId(projectId = defaultProjectId()) {\n  const c =\n    q('SELECT id FROM columns WHERE project_id = ? AND hidden = 0 AND is_done = 0 ORDER BY position LIMIT 1').get(projectId) ||\n    q('SELECT id FROM columns WHERE project_id = ? AND hidden = 0 ORDER BY position LIMIT 1').get(projectId);\n  if (!c) throw new AppError(400, 'No visible column to add the task to');\n  return c.id;\n}\n\nexport function createTask({ title, description, note, projectId, columnId, priority = 'none', startAt, dueAt, estimateMinutes, repeat, subtasks = [], tags = [], placement = 'bottom' } = {}) {\n  return tx(() => {\n    const colId = columnId != null ? getColumn(columnId).id : defaultColumnId(projectId != null ? getProject(projectId).id : defaultProjectId());\n    if (!PRIORITIES.includes(priority)) throw new AppError(400, `priority must be one of ${PRIORITIES.join(', ')}`);\n    const [due, dueHasTime] = parseDue(dueAt);\n    const start = parseStart(startAt);\n    checkSpan(start, due);\n    const edge =\n      placement === 'top'\n        ? q('SELECT COALESCE(MIN(position), 1024) - 1024 AS p FROM tasks WHERE column_id = ? AND archived = 0').get(colId).p\n        : q('SELECT COALESCE(MAX(position), 0) + 1024 AS p FROM tasks WHERE column_id = ? AND archived = 0').get(colId).p;\n    const isDone = getColumn(colId).isDone;\n    const id = Number(\n      q('INSERT INTO tasks (column_id, title, description, note, priority, start_at, due_at, due_has_time, estimate_minutes, repeat, position, completed_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)').run(\n        colId,\n        cleanText(title, 'title', { max: 500, required: true }),\n        cleanText(description, 'description'),\n        cleanText(note, 'note'),\n        priority,\n        start,\n        due,\n        dueHasTime,\n        cleanEstimate(estimateMinutes),\n        cleanRepeat(repeat),\n        edge,\n        isDone ? now() : null\n      ).lastInsertRowid\n    );\n    subtasks.filter((s) => String(s).trim()).forEach((s, i) => q('INSERT INTO subtasks (task_id, title, position) VALUES (?, ?, ?)').run(id, cleanText(s, 'subtask', { max: 500, required: true }), (i + 1) * 1024));\n    if (tags?.length) setTags('task_tags', 'task_id', id, tags);\n    return getTask(id);\n  });"
+        },
+        {
+          "path": "server/db.js",
+          "start": 407,
+          "end": 444,
+          "excerpt": "function cleanText(v, field, { max = 20000, required = false } = {}) {\n  if (v == null) {\n    if (required) throw new AppError(400, `${field} is required`);\n    return '';\n  }\n  const s = String(v);\n  if (required && !s.trim()) throw new AppError(400, `${field} cannot be empty`);\n  if (s.length > max) throw new AppError(400, `${field} is too long (max ${max})`);\n  return required ? s.trim() : s;\n}\n\n/** Accepts 'YYYY-MM-DD' (date only) or any ISO datetime. Returns [stored, hasTime]. */\nexport function parseDue(v) {\n  if (v == null || v === '') return [null, 0];\n  const s = String(v).trim();\n  if (/^\\d{4}-\\d{2}-\\d{2}$/.test(s)) {\n    if (Number.isNaN(Date.parse(s))) throw new AppError(400, `Invalid due date: ${s}`);\n    return [s, 0];\n  }\n  const t = Date.parse(s);\n  if (Number.isNaN(t)) throw new AppError(400, `Invalid due date: ${s} (use YYYY-MM-DD or an ISO datetime)`);\n  return [new Date(t).toISOString(), 1];\n}\n\n/** Estimates are whole minutes, up to 60 working days. null or 0 clears it. */\nfunction cleanEstimate(v) {\n  if (v == null || v === '' || v === 0) return null;\n  const n = Math.round(Number(v));\n  if (!Number.isFinite(n) || n < 0) throw new AppError(400, 'An estimate must be a number of minutes');\n  if (n > MAX_ESTIMATE) throw new AppError(400, 'That estimate is too large (the limit is 60 working days)');\n  return n || null;\n}\n\n/** A REPEATS key, or null for no repeat. */\nfunction cleanRepeat(v) {\n  const r = parseRepeat(v);\n  if (r == null) throw new AppError(400, `repeat must be one of ${Object.keys(REPEATS).join(', ')} (or \"\" for none)`);\n  return r || null;"
+        }
+      ]
+    },
+    {
+      "id": "rename_task",
+      "title": "Переименовать задачу",
+      "kind": "atomic",
+      "effect": "write",
+      "bindings": [
+        {
+          "method": "PATCH",
+          "path": "/api/tasks/:id",
+          "inputs": "Параметры: id (path, integer, обязателен): Идентификатор существующей задачи.; title (body, string, необязателен): Новое непустое название, максимум 500 символов; крайние пробелы удаляются.; description (body, string, необязателен): Описание, максимум 20000 символов; null очищает.; note (body, string, необязателен): Заметка, максимум 20000 символов; null очищает.; priority (body, string, необязателен): Приоритет: none, low, medium, high, urgent.; dueAt (body, string, необязателен): Срок YYYY-MM-DD либо дата и время ISO; null или пустая строка очищают.; startAt (body, string, необязателен): Дата начала YYYY-MM-DD; дата со временем преобразуется в локальную дату. null или пустая строка очищают.; estimateMinutes (body, number, необязателен): Неотрицательная оценка в минутах, округляется до целого; предел 60 рабочих дней. null, пустая строка или 0 очищают.; repeat (body, string, необязателен): Повторение: daily, weekdays, weekly, biweekly, monthly, yearly; поддерживаются английские названия и синонимы. null или пустая строка отключают.; timeSpent (body, number, необязателен): Накопленное время в секундах. Приводится к числу, округляется и ограничивается снизу нулём; нечисловое значение превращается в 0.; archived (body, boolean, необязателен): Архивировать или восстановить задачу. Реализация проверяет истинность переданного значения.; tags (body, array, необязателен): Полная замена списка названий тегов; [] удаляет все связи с тегами.; columnId (body, integer, необязателен): Новая колонка; при отличии от текущей задача перемещается в её конец.. Ответ: Обновлённый объект задачи, включая id, columnId, текстовые поля, priority, startAt, dueAt, dueHasTime, estimateMinutes, repeat, timeSpent, timerStartedAt, position, archived, archivedAt, completedAt, createdAt, updatedAt, subtasks и tags."
+        }
+      ],
+      "inputs": [
+        {
+          "name": "task_id",
+          "type": "integer",
+          "description": "Идентификатор задачи."
+        },
+        {
+          "name": "title",
+          "type": "string",
+          "description": "Новое непустое название, до 500 символов."
+        }
+      ],
+      "behavior": "Подставить task_id в :id; отправить только title в теле PATCH. Остальные поля не менять.",
+      "value": "Уточнить формулировку работы.",
+      "uncertainty": [
+        "Точные числовые ограничения оценки и тегов не установлены по прочитанным фрагментам.",
+        "Коды ошибок для отсутствующей задачи или колонки и полная форма ошибок не установлены."
+      ],
+      "evidence": [
+        {
+          "path": "server/index.js",
+          "start": 123,
+          "end": 128,
+          "excerpt": "app.get('/api/tasks/:id', async (req) => store.getTask(id(req)));\napp.post('/api/tasks', async (req, reply) => reply.code(201).send(store.createTask(req.body)));\napp.patch('/api/tasks/:id', async (req) => store.updateTask(id(req), req.body));\napp.delete('/api/tasks/:id', async (req) => store.deleteTask(id(req)));\napp.post('/api/tasks/:id/move', async (req) => store.moveTask(id(req), req.body));\napp.post('/api/tasks/:id/complete', async (req) => store.completeTask(id(req)));"
+        },
+        {
+          "path": "server/db.js",
+          "start": 713,
+          "end": 749,
+          "excerpt": "export function updateTask(id, patch = {}) {\n  return tx(() => {\n    const task = getTask(id);\n    const sets = [];\n    const vals = [];\n    if (patch.title !== undefined) sets.push('title = ?'), vals.push(cleanText(patch.title, 'title', { max: 500, required: true }));\n    if (patch.description !== undefined) sets.push('description = ?'), vals.push(cleanText(patch.description, 'description'));\n    if (patch.note !== undefined) sets.push('note = ?'), vals.push(cleanText(patch.note, 'note'));\n    if (patch.priority !== undefined) {\n      if (!PRIORITIES.includes(patch.priority)) throw new AppError(400, `priority must be one of ${PRIORITIES.join(', ')}`);\n      sets.push('priority = ?'), vals.push(patch.priority);\n    }\n    if (patch.dueAt !== undefined) {\n      const [due, hasTime] = parseDue(patch.dueAt);\n      sets.push('due_at = ?', 'due_has_time = ?'), vals.push(due, hasTime);\n    }\n    if (patch.startAt !== undefined) sets.push('start_at = ?'), vals.push(parseStart(patch.startAt));\n    if (patch.estimateMinutes !== undefined) sets.push('estimate_minutes = ?'), vals.push(cleanEstimate(patch.estimateMinutes));\n    if (patch.repeat !== undefined) sets.push('repeat = ?'), vals.push(cleanRepeat(patch.repeat));\n    if (patch.startAt !== undefined || patch.dueAt !== undefined) {\n      checkSpan(patch.startAt !== undefined ? parseStart(patch.startAt) : task.startAt, patch.dueAt !== undefined ? parseDue(patch.dueAt)[0] : task.dueAt);\n    }\n    if (patch.timeSpent !== undefined) sets.push('time_spent = ?'), vals.push(Math.max(0, Math.round(Number(patch.timeSpent) || 0)));\n    if (patch.archived !== undefined) {\n      sets.push('archived = ?', 'archived_at = ?'), vals.push(patch.archived ? 1 : 0, patch.archived ? now() : null);\n      if (!patch.archived) {\n        // restore to the bottom of its column (or the default column if that one is hidden)\n        const col = getColumn(task.columnId);\n        const colId = col.hidden ? defaultColumnId(col.projectId) : col.id;\n        const { p } = q('SELECT COALESCE(MAX(position), 0) + 1024 AS p FROM tasks WHERE column_id = ? AND archived = 0').get(colId);\n        sets.push('column_id = ?', 'position = ?'), vals.push(colId, p);\n      }\n    }\n    if (patch.tags !== undefined) {\n      setTags('task_tags', 'task_id', task.id, patch.tags);\n      if (!sets.length) sets.push('updated_at = ?'), vals.push(now());\n    }"
+        },
+        {
+          "path": "server/db.js",
+          "start": 750,
+          "end": 767,
+          "excerpt": "    if (sets.length) {\n      if (!sets.includes('updated_at = ?')) sets.push('updated_at = ?'), vals.push(now());\n      q(`UPDATE tasks SET ${sets.join(', ')} WHERE id = ?`).run(...vals, task.id);\n    }\n    if (patch.columnId !== undefined && patch.columnId !== task.columnId) moveTask(task.id, { columnId: patch.columnId });\n    return getTask(task.id);\n  });\n}\n\n/**\n * Where a task lands when it moves to another project: the column with the same name,\n * else the first visible column of the same kind (done or not), else the first column.\n */\nexport function columnForMove(task, projectId) {\n  const from = getColumn(task.columnId);\n  const cols = listColumns(getProject(projectId).id);\n  if (!cols.length) throw new AppError(400, 'That project has no columns to move the task into.');\n  return cols.find((c) => norm(c.name) === norm(from.name)) || cols.find((c) => !c.hidden && c.isDone === from.isDone) || cols[0];"
+        }
+      ]
+    },
+    {
+      "id": "set_task_priority",
+      "title": "Задать приоритет задачи",
+      "kind": "atomic",
+      "effect": "write",
+      "bindings": [
+        {
+          "method": "PATCH",
+          "path": "/api/tasks/:id",
+          "inputs": "Параметры: id (path, integer, обязателен): Идентификатор существующей задачи.; title (body, string, необязателен): Новое непустое название, максимум 500 символов; крайние пробелы удаляются.; description (body, string, необязателен): Описание, максимум 20000 символов; null очищает.; note (body, string, необязателен): Заметка, максимум 20000 символов; null очищает.; priority (body, string, необязателен): Приоритет: none, low, medium, high, urgent.; dueAt (body, string, необязателен): Срок YYYY-MM-DD либо дата и время ISO; null или пустая строка очищают.; startAt (body, string, необязателен): Дата начала YYYY-MM-DD; дата со временем преобразуется в локальную дату. null или пустая строка очищают.; estimateMinutes (body, number, необязателен): Неотрицательная оценка в минутах, округляется до целого; предел 60 рабочих дней. null, пустая строка или 0 очищают.; repeat (body, string, необязателен): Повторение: daily, weekdays, weekly, biweekly, monthly, yearly; поддерживаются английские названия и синонимы. null или пустая строка отключают.; timeSpent (body, number, необязателен): Накопленное время в секундах. Приводится к числу, округляется и ограничивается снизу нулём; нечисловое значение превращается в 0.; archived (body, boolean, необязателен): Архивировать или восстановить задачу. Реализация проверяет истинность переданного значения.; tags (body, array, необязателен): Полная замена списка названий тегов; [] удаляет все связи с тегами.; columnId (body, integer, необязателен): Новая колонка; при отличии от текущей задача перемещается в её конец.. Ответ: Обновлённый объект задачи, включая id, columnId, текстовые поля, priority, startAt, dueAt, dueHasTime, estimateMinutes, repeat, timeSpent, timerStartedAt, position, archived, archivedAt, completedAt, createdAt, updatedAt, subtasks и tags."
+        }
+      ],
+      "inputs": [
+        {
+          "name": "task_id",
+          "type": "integer",
+          "description": "Идентификатор задачи."
+        },
+        {
+          "name": "priority",
+          "type": "string",
+          "description": "Приоритет: none, low, medium, high или urgent."
+        }
+      ],
+      "behavior": "Подставить task_id в :id и отправить только priority.",
+      "value": "Выделить важную работу и повлиять на порядок автоматического планирования.",
+      "uncertainty": [
+        "Точные числовые ограничения оценки и тегов не установлены по прочитанным фрагментам.",
+        "Коды ошибок для отсутствующей задачи или колонки и полная форма ошибок не установлены."
+      ],
+      "evidence": [
+        {
+          "path": "server/index.js",
+          "start": 123,
+          "end": 128,
+          "excerpt": "app.get('/api/tasks/:id', async (req) => store.getTask(id(req)));\napp.post('/api/tasks', async (req, reply) => reply.code(201).send(store.createTask(req.body)));\napp.patch('/api/tasks/:id', async (req) => store.updateTask(id(req), req.body));\napp.delete('/api/tasks/:id', async (req) => store.deleteTask(id(req)));\napp.post('/api/tasks/:id/move', async (req) => store.moveTask(id(req), req.body));\napp.post('/api/tasks/:id/complete', async (req) => store.completeTask(id(req)));"
+        },
+        {
+          "path": "server/db.js",
+          "start": 713,
+          "end": 749,
+          "excerpt": "export function updateTask(id, patch = {}) {\n  return tx(() => {\n    const task = getTask(id);\n    const sets = [];\n    const vals = [];\n    if (patch.title !== undefined) sets.push('title = ?'), vals.push(cleanText(patch.title, 'title', { max: 500, required: true }));\n    if (patch.description !== undefined) sets.push('description = ?'), vals.push(cleanText(patch.description, 'description'));\n    if (patch.note !== undefined) sets.push('note = ?'), vals.push(cleanText(patch.note, 'note'));\n    if (patch.priority !== undefined) {\n      if (!PRIORITIES.includes(patch.priority)) throw new AppError(400, `priority must be one of ${PRIORITIES.join(', ')}`);\n      sets.push('priority = ?'), vals.push(patch.priority);\n    }\n    if (patch.dueAt !== undefined) {\n      const [due, hasTime] = parseDue(patch.dueAt);\n      sets.push('due_at = ?', 'due_has_time = ?'), vals.push(due, hasTime);\n    }\n    if (patch.startAt !== undefined) sets.push('start_at = ?'), vals.push(parseStart(patch.startAt));\n    if (patch.estimateMinutes !== undefined) sets.push('estimate_minutes = ?'), vals.push(cleanEstimate(patch.estimateMinutes));\n    if (patch.repeat !== undefined) sets.push('repeat = ?'), vals.push(cleanRepeat(patch.repeat));\n    if (patch.startAt !== undefined || patch.dueAt !== undefined) {\n      checkSpan(patch.startAt !== undefined ? parseStart(patch.startAt) : task.startAt, patch.dueAt !== undefined ? parseDue(patch.dueAt)[0] : task.dueAt);\n    }\n    if (patch.timeSpent !== undefined) sets.push('time_spent = ?'), vals.push(Math.max(0, Math.round(Number(patch.timeSpent) || 0)));\n    if (patch.archived !== undefined) {\n      sets.push('archived = ?', 'archived_at = ?'), vals.push(patch.archived ? 1 : 0, patch.archived ? now() : null);\n      if (!patch.archived) {\n        // restore to the bottom of its column (or the default column if that one is hidden)\n        const col = getColumn(task.columnId);\n        const colId = col.hidden ? defaultColumnId(col.projectId) : col.id;\n        const { p } = q('SELECT COALESCE(MAX(position), 0) + 1024 AS p FROM tasks WHERE column_id = ? AND archived = 0').get(colId);\n        sets.push('column_id = ?', 'position = ?'), vals.push(colId, p);\n      }\n    }\n    if (patch.tags !== undefined) {\n      setTags('task_tags', 'task_id', task.id, patch.tags);\n      if (!sets.length) sets.push('updated_at = ?'), vals.push(now());\n    }"
+        },
+        {
+          "path": "server/db.js",
+          "start": 750,
+          "end": 767,
+          "excerpt": "    if (sets.length) {\n      if (!sets.includes('updated_at = ?')) sets.push('updated_at = ?'), vals.push(now());\n      q(`UPDATE tasks SET ${sets.join(', ')} WHERE id = ?`).run(...vals, task.id);\n    }\n    if (patch.columnId !== undefined && patch.columnId !== task.columnId) moveTask(task.id, { columnId: patch.columnId });\n    return getTask(task.id);\n  });\n}\n\n/**\n * Where a task lands when it moves to another project: the column with the same name,\n * else the first visible column of the same kind (done or not), else the first column.\n */\nexport function columnForMove(task, projectId) {\n  const from = getColumn(task.columnId);\n  const cols = listColumns(getProject(projectId).id);\n  if (!cols.length) throw new AppError(400, 'That project has no columns to move the task into.');\n  return cols.find((c) => norm(c.name) === norm(from.name)) || cols.find((c) => !c.hidden && c.isDone === from.isDone) || cols[0];"
+        }
+      ]
+    },
+    {
+      "id": "set_task_dates",
+      "title": "Задать период выполнения задачи",
+      "kind": "atomic",
+      "effect": "write",
+      "bindings": [
+        {
+          "method": "PATCH",
+          "path": "/api/tasks/:id",
+          "inputs": "Параметры: id (path, integer, обязателен): Идентификатор существующей задачи.; title (body, string, необязателен): Новое непустое название, максимум 500 символов; крайние пробелы удаляются.; description (body, string, необязателен): Описание, максимум 20000 символов; null очищает.; note (body, string, необязателен): Заметка, максимум 20000 символов; null очищает.; priority (body, string, необязателен): Приоритет: none, low, medium, high, urgent.; dueAt (body, string, необязателен): Срок YYYY-MM-DD либо дата и время ISO; null или пустая строка очищают.; startAt (body, string, необязателен): Дата начала YYYY-MM-DD; дата со временем преобразуется в локальную дату. null или пустая строка очищают.; estimateMinutes (body, number, необязателен): Неотрицательная оценка в минутах, округляется до целого; предел 60 рабочих дней. null, пустая строка или 0 очищают.; repeat (body, string, необязателен): Повторение: daily, weekdays, weekly, biweekly, monthly, yearly; поддерживаются английские названия и синонимы. null или пустая строка отключают.; timeSpent (body, number, необязателен): Накопленное время в секундах. Приводится к числу, округляется и ограничивается снизу нулём; нечисловое значение превращается в 0.; archived (body, boolean, необязателен): Архивировать или восстановить задачу. Реализация проверяет истинность переданного значения.; tags (body, array, необязателен): Полная замена списка названий тегов; [] удаляет все связи с тегами.; columnId (body, integer, необязателен): Новая колонка; при отличии от текущей задача перемещается в её конец.. Ответ: Обновлённый объект задачи, включая id, columnId, текстовые поля, priority, startAt, dueAt, dueHasTime, estimateMinutes, repeat, timeSpent, timerStartedAt, position, archived, archivedAt, completedAt, createdAt, updatedAt, subtasks и tags."
+        }
+      ],
+      "inputs": [
+        {
+          "name": "task_id",
+          "type": "integer",
+          "description": "Идентификатор задачи."
+        },
+        {
+          "name": "start_at",
+          "type": "string",
+          "description": "Начало YYYY-MM-DD; пустая строка очищает дату."
+        },
+        {
+          "name": "due_at",
+          "type": "string",
+          "description": "Срок YYYY-MM-DD либо ISO с временем; пустая строка очищает срок."
+        }
+      ],
+      "behavior": "Передать task_id в путь, start_at как startAt, due_at как dueAt в одном PATCH. Начало не должно быть позже дня срока. Предупредить, что оба значения заменяют текущие даты.",
+      "value": "Согласованно определить границы работы для шкалы и планирования.",
+      "uncertainty": [
+        "Точные числовые ограничения оценки и тегов не установлены по прочитанным фрагментам.",
+        "Коды ошибок для отсутствующей задачи или колонки и полная форма ошибок не установлены."
+      ],
+      "evidence": [
+        {
+          "path": "server/index.js",
+          "start": 123,
+          "end": 128,
+          "excerpt": "app.get('/api/tasks/:id', async (req) => store.getTask(id(req)));\napp.post('/api/tasks', async (req, reply) => reply.code(201).send(store.createTask(req.body)));\napp.patch('/api/tasks/:id', async (req) => store.updateTask(id(req), req.body));\napp.delete('/api/tasks/:id', async (req) => store.deleteTask(id(req)));\napp.post('/api/tasks/:id/move', async (req) => store.moveTask(id(req), req.body));\napp.post('/api/tasks/:id/complete', async (req) => store.completeTask(id(req)));"
+        },
+        {
+          "path": "server/db.js",
+          "start": 713,
+          "end": 749,
+          "excerpt": "export function updateTask(id, patch = {}) {\n  return tx(() => {\n    const task = getTask(id);\n    const sets = [];\n    const vals = [];\n    if (patch.title !== undefined) sets.push('title = ?'), vals.push(cleanText(patch.title, 'title', { max: 500, required: true }));\n    if (patch.description !== undefined) sets.push('description = ?'), vals.push(cleanText(patch.description, 'description'));\n    if (patch.note !== undefined) sets.push('note = ?'), vals.push(cleanText(patch.note, 'note'));\n    if (patch.priority !== undefined) {\n      if (!PRIORITIES.includes(patch.priority)) throw new AppError(400, `priority must be one of ${PRIORITIES.join(', ')}`);\n      sets.push('priority = ?'), vals.push(patch.priority);\n    }\n    if (patch.dueAt !== undefined) {\n      const [due, hasTime] = parseDue(patch.dueAt);\n      sets.push('due_at = ?', 'due_has_time = ?'), vals.push(due, hasTime);\n    }\n    if (patch.startAt !== undefined) sets.push('start_at = ?'), vals.push(parseStart(patch.startAt));\n    if (patch.estimateMinutes !== undefined) sets.push('estimate_minutes = ?'), vals.push(cleanEstimate(patch.estimateMinutes));\n    if (patch.repeat !== undefined) sets.push('repeat = ?'), vals.push(cleanRepeat(patch.repeat));\n    if (patch.startAt !== undefined || patch.dueAt !== undefined) {\n      checkSpan(patch.startAt !== undefined ? parseStart(patch.startAt) : task.startAt, patch.dueAt !== undefined ? parseDue(patch.dueAt)[0] : task.dueAt);\n    }\n    if (patch.timeSpent !== undefined) sets.push('time_spent = ?'), vals.push(Math.max(0, Math.round(Number(patch.timeSpent) || 0)));\n    if (patch.archived !== undefined) {\n      sets.push('archived = ?', 'archived_at = ?'), vals.push(patch.archived ? 1 : 0, patch.archived ? now() : null);\n      if (!patch.archived) {\n        // restore to the bottom of its column (or the default column if that one is hidden)\n        const col = getColumn(task.columnId);\n        const colId = col.hidden ? defaultColumnId(col.projectId) : col.id;\n        const { p } = q('SELECT COALESCE(MAX(position), 0) + 1024 AS p FROM tasks WHERE column_id = ? AND archived = 0').get(colId);\n        sets.push('column_id = ?', 'position = ?'), vals.push(colId, p);\n      }\n    }\n    if (patch.tags !== undefined) {\n      setTags('task_tags', 'task_id', task.id, patch.tags);\n      if (!sets.length) sets.push('updated_at = ?'), vals.push(now());\n    }"
+        },
+        {
+          "path": "server/db.js",
+          "start": 750,
+          "end": 767,
+          "excerpt": "    if (sets.length) {\n      if (!sets.includes('updated_at = ?')) sets.push('updated_at = ?'), vals.push(now());\n      q(`UPDATE tasks SET ${sets.join(', ')} WHERE id = ?`).run(...vals, task.id);\n    }\n    if (patch.columnId !== undefined && patch.columnId !== task.columnId) moveTask(task.id, { columnId: patch.columnId });\n    return getTask(task.id);\n  });\n}\n\n/**\n * Where a task lands when it moves to another project: the column with the same name,\n * else the first visible column of the same kind (done or not), else the first column.\n */\nexport function columnForMove(task, projectId) {\n  const from = getColumn(task.columnId);\n  const cols = listColumns(getProject(projectId).id);\n  if (!cols.length) throw new AppError(400, 'That project has no columns to move the task into.');\n  return cols.find((c) => norm(c.name) === norm(from.name)) || cols.find((c) => !c.hidden && c.isDone === from.isDone) || cols[0];"
+        }
+      ]
+    },
+    {
+      "id": "set_task_estimate",
+      "title": "Задать оценку времени задачи",
+      "kind": "atomic",
+      "effect": "write",
+      "bindings": [
+        {
+          "method": "PATCH",
+          "path": "/api/tasks/:id",
+          "inputs": "Параметры: id (path, integer, обязателен): Идентификатор существующей задачи.; title (body, string, необязателен): Новое непустое название, максимум 500 символов; крайние пробелы удаляются.; description (body, string, необязателен): Описание, максимум 20000 символов; null очищает.; note (body, string, необязателен): Заметка, максимум 20000 символов; null очищает.; priority (body, string, необязателен): Приоритет: none, low, medium, high, urgent.; dueAt (body, string, необязателен): Срок YYYY-MM-DD либо дата и время ISO; null или пустая строка очищают.; startAt (body, string, необязателен): Дата начала YYYY-MM-DD; дата со временем преобразуется в локальную дату. null или пустая строка очищают.; estimateMinutes (body, number, необязателен): Неотрицательная оценка в минутах, округляется до целого; предел 60 рабочих дней. null, пустая строка или 0 очищают.; repeat (body, string, необязателен): Повторение: daily, weekdays, weekly, biweekly, monthly, yearly; поддерживаются английские названия и синонимы. null или пустая строка отключают.; timeSpent (body, number, необязателен): Накопленное время в секундах. Приводится к числу, округляется и ограничивается снизу нулём; нечисловое значение превращается в 0.; archived (body, boolean, необязателен): Архивировать или восстановить задачу. Реализация проверяет истинность переданного значения.; tags (body, array, необязателен): Полная замена списка названий тегов; [] удаляет все связи с тегами.; columnId (body, integer, необязателен): Новая колонка; при отличии от текущей задача перемещается в её конец.. Ответ: Обновлённый объект задачи, включая id, columnId, текстовые поля, priority, startAt, dueAt, dueHasTime, estimateMinutes, repeat, timeSpent, timerStartedAt, position, archived, archivedAt, completedAt, createdAt, updatedAt, subtasks и tags."
+        }
+      ],
+      "inputs": [
+        {
+          "name": "task_id",
+          "type": "integer",
+          "description": "Идентификатор задачи."
+        },
+        {
+          "name": "minutes",
+          "type": "integer",
+          "description": "Неотрицательная оценка в минутах; 0 удаляет оценку."
+        }
+      ],
+      "behavior": "Подставить task_id в :id и отправить minutes как estimateMinutes. Сервер проверяет верхний предел в 60 рабочих дней.",
+      "value": "Подготовить задачу к распределению по свободному времени.",
+      "uncertainty": [
+        "Точное числовое значение верхнего предела в минутах не установлено.",
+        "Точные числовые ограничения оценки и тегов не установлены по прочитанным фрагментам.",
+        "Коды ошибок для отсутствующей задачи или колонки и полная форма ошибок не установлены."
+      ],
+      "evidence": [
+        {
+          "path": "server/index.js",
+          "start": 123,
+          "end": 128,
+          "excerpt": "app.get('/api/tasks/:id', async (req) => store.getTask(id(req)));\napp.post('/api/tasks', async (req, reply) => reply.code(201).send(store.createTask(req.body)));\napp.patch('/api/tasks/:id', async (req) => store.updateTask(id(req), req.body));\napp.delete('/api/tasks/:id', async (req) => store.deleteTask(id(req)));\napp.post('/api/tasks/:id/move', async (req) => store.moveTask(id(req), req.body));\napp.post('/api/tasks/:id/complete', async (req) => store.completeTask(id(req)));"
+        },
+        {
+          "path": "server/db.js",
+          "start": 713,
+          "end": 749,
+          "excerpt": "export function updateTask(id, patch = {}) {\n  return tx(() => {\n    const task = getTask(id);\n    const sets = [];\n    const vals = [];\n    if (patch.title !== undefined) sets.push('title = ?'), vals.push(cleanText(patch.title, 'title', { max: 500, required: true }));\n    if (patch.description !== undefined) sets.push('description = ?'), vals.push(cleanText(patch.description, 'description'));\n    if (patch.note !== undefined) sets.push('note = ?'), vals.push(cleanText(patch.note, 'note'));\n    if (patch.priority !== undefined) {\n      if (!PRIORITIES.includes(patch.priority)) throw new AppError(400, `priority must be one of ${PRIORITIES.join(', ')}`);\n      sets.push('priority = ?'), vals.push(patch.priority);\n    }\n    if (patch.dueAt !== undefined) {\n      const [due, hasTime] = parseDue(patch.dueAt);\n      sets.push('due_at = ?', 'due_has_time = ?'), vals.push(due, hasTime);\n    }\n    if (patch.startAt !== undefined) sets.push('start_at = ?'), vals.push(parseStart(patch.startAt));\n    if (patch.estimateMinutes !== undefined) sets.push('estimate_minutes = ?'), vals.push(cleanEstimate(patch.estimateMinutes));\n    if (patch.repeat !== undefined) sets.push('repeat = ?'), vals.push(cleanRepeat(patch.repeat));\n    if (patch.startAt !== undefined || patch.dueAt !== undefined) {\n      checkSpan(patch.startAt !== undefined ? parseStart(patch.startAt) : task.startAt, patch.dueAt !== undefined ? parseDue(patch.dueAt)[0] : task.dueAt);\n    }\n    if (patch.timeSpent !== undefined) sets.push('time_spent = ?'), vals.push(Math.max(0, Math.round(Number(patch.timeSpent) || 0)));\n    if (patch.archived !== undefined) {\n      sets.push('archived = ?', 'archived_at = ?'), vals.push(patch.archived ? 1 : 0, patch.archived ? now() : null);\n      if (!patch.archived) {\n        // restore to the bottom of its column (or the default column if that one is hidden)\n        const col = getColumn(task.columnId);\n        const colId = col.hidden ? defaultColumnId(col.projectId) : col.id;\n        const { p } = q('SELECT COALESCE(MAX(position), 0) + 1024 AS p FROM tasks WHERE column_id = ? AND archived = 0').get(colId);\n        sets.push('column_id = ?', 'position = ?'), vals.push(colId, p);\n      }\n    }\n    if (patch.tags !== undefined) {\n      setTags('task_tags', 'task_id', task.id, patch.tags);\n      if (!sets.length) sets.push('updated_at = ?'), vals.push(now());\n    }"
+        },
+        {
+          "path": "server/db.js",
+          "start": 750,
+          "end": 767,
+          "excerpt": "    if (sets.length) {\n      if (!sets.includes('updated_at = ?')) sets.push('updated_at = ?'), vals.push(now());\n      q(`UPDATE tasks SET ${sets.join(', ')} WHERE id = ?`).run(...vals, task.id);\n    }\n    if (patch.columnId !== undefined && patch.columnId !== task.columnId) moveTask(task.id, { columnId: patch.columnId });\n    return getTask(task.id);\n  });\n}\n\n/**\n * Where a task lands when it moves to another project: the column with the same name,\n * else the first visible column of the same kind (done or not), else the first column.\n */\nexport function columnForMove(task, projectId) {\n  const from = getColumn(task.columnId);\n  const cols = listColumns(getProject(projectId).id);\n  if (!cols.length) throw new AppError(400, 'That project has no columns to move the task into.');\n  return cols.find((c) => norm(c.name) === norm(from.name)) || cols.find((c) => !c.hidden && c.isDone === from.isDone) || cols[0];"
+        }
+      ]
+    },
+    {
+      "id": "set_task_note",
+      "title": "Записать заметку к задаче",
+      "kind": "atomic",
+      "effect": "write",
+      "bindings": [
+        {
+          "method": "PATCH",
+          "path": "/api/tasks/:id",
+          "inputs": "Параметры: id (path, integer, обязателен): Идентификатор существующей задачи.; title (body, string, необязателен): Новое непустое название, максимум 500 символов; крайние пробелы удаляются.; description (body, string, необязателен): Описание, максимум 20000 символов; null очищает.; note (body, string, необязателен): Заметка, максимум 20000 символов; null очищает.; priority (body, string, необязателен): Приоритет: none, low, medium, high, urgent.; dueAt (body, string, необязателен): Срок YYYY-MM-DD либо дата и время ISO; null или пустая строка очищают.; startAt (body, string, необязателен): Дата начала YYYY-MM-DD; дата со временем преобразуется в локальную дату. null или пустая строка очищают.; estimateMinutes (body, number, необязателен): Неотрицательная оценка в минутах, округляется до целого; предел 60 рабочих дней. null, пустая строка или 0 очищают.; repeat (body, string, необязателен): Повторение: daily, weekdays, weekly, biweekly, monthly, yearly; поддерживаются английские названия и синонимы. null или пустая строка отключают.; timeSpent (body, number, необязателен): Накопленное время в секундах. Приводится к числу, округляется и ограничивается снизу нулём; нечисловое значение превращается в 0.; archived (body, boolean, необязателен): Архивировать или восстановить задачу. Реализация проверяет истинность переданного значения.; tags (body, array, необязателен): Полная замена списка названий тегов; [] удаляет все связи с тегами.; columnId (body, integer, необязателен): Новая колонка; при отличии от текущей задача перемещается в её конец.. Ответ: Обновлённый объект задачи, включая id, columnId, текстовые поля, priority, startAt, dueAt, dueHasTime, estimateMinutes, repeat, timeSpent, timerStartedAt, position, archived, archivedAt, completedAt, createdAt, updatedAt, subtasks и tags."
+        }
+      ],
+      "inputs": [
+        {
+          "name": "task_id",
+          "type": "integer",
+          "description": "Идентификатор задачи."
+        },
+        {
+          "name": "note",
+          "type": "string",
+          "description": "Новый полный текст заметки, до 20000 символов; пустая строка очищает."
+        }
+      ],
+      "behavior": "Передать task_id в путь и только note в теле. Предупредить, что заметка заменяется целиком, а не дополняется.",
+      "value": "Сохранить контекст, результаты или рабочие комментарии.",
+      "uncertainty": [
+        "Точные числовые ограничения оценки и тегов не установлены по прочитанным фрагментам.",
+        "Коды ошибок для отсутствующей задачи или колонки и полная форма ошибок не установлены."
+      ],
+      "evidence": [
+        {
+          "path": "server/index.js",
+          "start": 123,
+          "end": 128,
+          "excerpt": "app.get('/api/tasks/:id', async (req) => store.getTask(id(req)));\napp.post('/api/tasks', async (req, reply) => reply.code(201).send(store.createTask(req.body)));\napp.patch('/api/tasks/:id', async (req) => store.updateTask(id(req), req.body));\napp.delete('/api/tasks/:id', async (req) => store.deleteTask(id(req)));\napp.post('/api/tasks/:id/move', async (req) => store.moveTask(id(req), req.body));\napp.post('/api/tasks/:id/complete', async (req) => store.completeTask(id(req)));"
+        },
+        {
+          "path": "server/db.js",
+          "start": 713,
+          "end": 749,
+          "excerpt": "export function updateTask(id, patch = {}) {\n  return tx(() => {\n    const task = getTask(id);\n    const sets = [];\n    const vals = [];\n    if (patch.title !== undefined) sets.push('title = ?'), vals.push(cleanText(patch.title, 'title', { max: 500, required: true }));\n    if (patch.description !== undefined) sets.push('description = ?'), vals.push(cleanText(patch.description, 'description'));\n    if (patch.note !== undefined) sets.push('note = ?'), vals.push(cleanText(patch.note, 'note'));\n    if (patch.priority !== undefined) {\n      if (!PRIORITIES.includes(patch.priority)) throw new AppError(400, `priority must be one of ${PRIORITIES.join(', ')}`);\n      sets.push('priority = ?'), vals.push(patch.priority);\n    }\n    if (patch.dueAt !== undefined) {\n      const [due, hasTime] = parseDue(patch.dueAt);\n      sets.push('due_at = ?', 'due_has_time = ?'), vals.push(due, hasTime);\n    }\n    if (patch.startAt !== undefined) sets.push('start_at = ?'), vals.push(parseStart(patch.startAt));\n    if (patch.estimateMinutes !== undefined) sets.push('estimate_minutes = ?'), vals.push(cleanEstimate(patch.estimateMinutes));\n    if (patch.repeat !== undefined) sets.push('repeat = ?'), vals.push(cleanRepeat(patch.repeat));\n    if (patch.startAt !== undefined || patch.dueAt !== undefined) {\n      checkSpan(patch.startAt !== undefined ? parseStart(patch.startAt) : task.startAt, patch.dueAt !== undefined ? parseDue(patch.dueAt)[0] : task.dueAt);\n    }\n    if (patch.timeSpent !== undefined) sets.push('time_spent = ?'), vals.push(Math.max(0, Math.round(Number(patch.timeSpent) || 0)));\n    if (patch.archived !== undefined) {\n      sets.push('archived = ?', 'archived_at = ?'), vals.push(patch.archived ? 1 : 0, patch.archived ? now() : null);\n      if (!patch.archived) {\n        // restore to the bottom of its column (or the default column if that one is hidden)\n        const col = getColumn(task.columnId);\n        const colId = col.hidden ? defaultColumnId(col.projectId) : col.id;\n        const { p } = q('SELECT COALESCE(MAX(position), 0) + 1024 AS p FROM tasks WHERE column_id = ? AND archived = 0').get(colId);\n        sets.push('column_id = ?', 'position = ?'), vals.push(colId, p);\n      }\n    }\n    if (patch.tags !== undefined) {\n      setTags('task_tags', 'task_id', task.id, patch.tags);\n      if (!sets.length) sets.push('updated_at = ?'), vals.push(now());\n    }"
+        },
+        {
+          "path": "server/db.js",
+          "start": 750,
+          "end": 767,
+          "excerpt": "    if (sets.length) {\n      if (!sets.includes('updated_at = ?')) sets.push('updated_at = ?'), vals.push(now());\n      q(`UPDATE tasks SET ${sets.join(', ')} WHERE id = ?`).run(...vals, task.id);\n    }\n    if (patch.columnId !== undefined && patch.columnId !== task.columnId) moveTask(task.id, { columnId: patch.columnId });\n    return getTask(task.id);\n  });\n}\n\n/**\n * Where a task lands when it moves to another project: the column with the same name,\n * else the first visible column of the same kind (done or not), else the first column.\n */\nexport function columnForMove(task, projectId) {\n  const from = getColumn(task.columnId);\n  const cols = listColumns(getProject(projectId).id);\n  if (!cols.length) throw new AppError(400, 'That project has no columns to move the task into.');\n  return cols.find((c) => norm(c.name) === norm(from.name)) || cols.find((c) => !c.hidden && c.isDone === from.isDone) || cols[0];"
+        }
+      ]
+    },
+    {
+      "id": "move_task",
+      "title": "Переместить задачу в колонку",
+      "kind": "atomic",
+      "effect": "write",
+      "bindings": [
+        {
+          "method": "POST",
+          "path": "/api/tasks/:id/move",
+          "inputs": "Параметры: id (path, integer, обязателен): Идентификатор существующей задачи.; columnId (body, integer, необязателен): Колонка назначения; имеет приоритет над projectId.; projectId (body, integer, необязателен): Проект назначения, если columnId не задан. Колонка выбирается по совпадению названия, затем по видимости и признаку завершения, затем первая.; index (body, integer, необязателен): Индекс с нуля среди неархивных задач назначения без перемещаемой задачи. По умолчанию конец; значение ограничивается диапазоном от 0 до количества соседей.. Ответ: Обновлённая исходная задача: id, columnId, position, completedAt, timeSpent, timerStartedAt, repeat, updatedAt и остальные поля задачи, включая subtasks и tags. Созданная следующая задача отдельно не возвращается."
+        }
+      ],
+      "inputs": [
+        {
+          "name": "task_id",
+          "type": "integer",
+          "description": "Идентификатор задачи."
+        },
+        {
+          "name": "column_id",
+          "type": "integer",
+          "description": "Идентификатор колонки назначения."
+        },
+        {
+          "name": "index",
+          "type": "integer",
+          "description": "Позиция с нуля среди неархивных задач назначения."
+        }
+      ],
+      "behavior": "Передать task_id в :id, column_id как columnId и index в тело. Предупредить: переход в завершающую колонку останавливает таймер и может создать следующий повтор; обратный переход может удалить найденный следующий экземпляр повторения.",
+      "value": "Изменить этап работы и положение карточки.",
+      "uncertainty": [
+        "Подробные правила сдвига дат повторения не установлены.",
+        "Для index нет явной проверки целочисленности и конечности; результат передачи некорректных значений не установлен.",
+        "Комментарий unrepeatTask упоминает защиту изменённой следующей задачи, но сама прочитанная функция удаляет найденную запись без такой проверки.",
+        "Подробный алгоритм переноса дат повторения не установлен."
+      ],
+      "evidence": [
+        {
+          "path": "server/index.js",
+          "start": 124,
+          "end": 128,
+          "excerpt": "app.post('/api/tasks', async (req, reply) => reply.code(201).send(store.createTask(req.body)));\napp.patch('/api/tasks/:id', async (req) => store.updateTask(id(req), req.body));\napp.delete('/api/tasks/:id', async (req) => store.deleteTask(id(req)));\napp.post('/api/tasks/:id/move', async (req) => store.moveTask(id(req), req.body));\napp.post('/api/tasks/:id/complete', async (req) => store.completeTask(id(req)));"
+        },
+        {
+          "path": "server/db.js",
+          "start": 763,
+          "end": 801,
+          "excerpt": "export function columnForMove(task, projectId) {\n  const from = getColumn(task.columnId);\n  const cols = listColumns(getProject(projectId).id);\n  if (!cols.length) throw new AppError(400, 'That project has no columns to move the task into.');\n  return cols.find((c) => norm(c.name) === norm(from.name)) || cols.find((c) => !c.hidden && c.isDone === from.isDone) || cols[0];\n}\n\n/**\n * Move a task to a column at `index` (0-based among active tasks; defaults to the end).\n * With `projectId` and no `columnId` it moves to that project, keeping its status if it can.\n */\nexport function moveTask(id, { columnId, projectId, index } = {}) {\n  return tx(() => {\n    const task = getTask(id);\n    const col = columnId != null ? getColumn(columnId) : projectId != null ? columnForMove(task, projectId) : getColumn(task.columnId);\n    const siblings = q('SELECT id, position FROM tasks WHERE column_id = ? AND archived = 0 AND id != ? ORDER BY position').all(col.id, task.id);\n    const i = index == null ? siblings.length : Math.max(0, Math.min(Number(index), siblings.length));\n    const before = siblings[i - 1]?.position;\n    const after = siblings[i]?.position;\n    let pos;\n    if (before == null && after == null) pos = 1024;\n    else if (before == null) pos = after - 1024;\n    else if (after == null) pos = before + 1024;\n    else pos = (before + after) / 2;\n    if (before != null && after != null && after - before < 1e-6) {\n      // positions got too dense — renumber the column\n      siblings.splice(i, 0, { id: task.id });\n      siblings.forEach((s, k) => q('UPDATE tasks SET position = ? WHERE id = ?').run((k + 1) * 1024, s.id));\n      pos = (i + 1) * 1024;\n    }\n    const changedColumn = col.id !== task.columnId;\n    const completedAt = col.isDone ? (changedColumn || !task.completedAt ? now() : task.completedAt) : null;\n    let timer = '';\n    // stop a running timer when the task lands in a done column\n    if (col.isDone && task.timerStartedAt) {\n      const extra = Math.round((Date.now() - Date.parse(task.timerStartedAt)) / 1000);\n      timer = `, timer_started_at = NULL, time_spent = time_spent + ${Math.max(0, extra)}`;\n    }\n    q(`UPDATE tasks SET column_id = ?, position = ?, completed_at = ?, updated_at = ?${timer} WHERE id = ?`).run(col.id, pos, completedAt, now(), task.id);"
+        },
+        {
+          "path": "server/db.js",
+          "start": 802,
+          "end": 837,
+          "excerpt": "    const wasDone = getColumn(task.columnId).isDone;\n    if (col.isDone && !wasDone && task.repeat) repeatTask(task, col.projectId);\n    if (!col.isDone && wasDone) unrepeatTask(task.id);\n    return getTask(task.id);\n  });\n}\n\n/**\n * A repeating task was just finished: add the next one to the project's first open column,\n * with fresh subtasks and its dates moved on. The repeat moves with it, so finishing this\n * one again (after reopening it) doesn't add a second copy.\n */\nfunction repeatTask(task, projectId) {\n  q('UPDATE tasks SET repeat = NULL WHERE id = ?').run(task.id);\n  const next = createTask({\n    columnId: defaultColumnId(projectId),\n    title: task.title,\n    description: task.description,\n    priority: task.priority,\n    estimateMinutes: task.estimateMinutes,\n    repeat: task.repeat,\n    subtasks: task.subtasks.map((s) => s.title),\n    tags: task.tags,\n    ...nextDates(task, task.repeat),\n  });\n  q('UPDATE tasks SET repeat_of = ? WHERE id = ?').run(task.id, next.id);\n  return next;\n}\n\n/** Reopening a finished task (or undoing it) takes back the next one, as long as nobody has touched it (see v10). */\nfunction unrepeatTask(id) {\n  const next = q('SELECT id, repeat FROM tasks WHERE repeat_of = ?').get(id);\n  if (!next) return;\n  q('DELETE FROM tasks WHERE id = ?').run(next.id);\n  q('UPDATE tasks SET repeat = ? WHERE id = ?').run(next.repeat, id);\n}"
+        }
+      ]
+    },
+    {
+      "id": "complete_task_after_subtasks",
+      "title": "Завершить задачу, если все подзадачи выполнены",
+      "kind": "scenario",
+      "effect": "mixed",
+      "bindings": [
+        {
+          "method": "GET",
+          "path": "/api/tasks/:id",
+          "inputs": "Параметры: id (path, integer, обязателен): Идентификатор задачи; преобразуется в число.. Ответ: Объект задачи: id, columnId, title, description, note, priority, startAt, estimateMinutes (минуты), repeat, dueAt, dueHasTime, timeSpent, timerStartedAt, position, archived, archivedAt, completedAt, createdAt, updatedAt, subtasks и tags. Подзадачи содержат id, taskId, title, done, position; tags — массив имён тегов."
+        },
+        {
+          "method": "POST",
+          "path": "/api/tasks/:id/complete",
+          "inputs": "Параметры: id (path, integer, обязателен): Идентификатор существующей задачи.. Ответ: Обновлённый объект исходной задачи, включая id, columnId, position, completedAt, repeat, timeSpent, timerStartedAt, updatedAt, subtasks, tags и остальные поля задачи. Следующий экземпляр отдельно не возвращается."
+        }
+      ],
+      "inputs": [
+        {
+          "name": "task_id",
+          "type": "integer",
+          "description": "Идентификатор завершаемой задачи."
+        }
+      ],
+      "behavior": "Прочитать задачу по task_id. Выполнить POST complete с тем же идентификатором только при условии, что у каждого элемента массива subtasks поле done равно true. Пустой массив удовлетворяет условию. При невыполненных пунктах показать их и не выполнять запись. Предупредить об остановке таймера, возможном создании следующего повторения и необходимости завершающей колонки. Проверка и запись не являются общей транзакцией.",
+      "value": "Не закрывать работу с незавершённым контрольным списком.",
+      "uncertainty": [
+        "Подробный алгоритм сдвига дат повторения не установлен.",
+        "Единица timeSpent и полный набор значений repeat не установлены в прочитанном коде.",
+        "Подробный алгоритм сдвига дат повторяющейся задачи не установлен.",
+        "Код ошибки для отсутствующей задачи не установлен."
+      ],
+      "evidence": [
+        {
+          "path": "server/index.js",
+          "start": 123,
+          "end": 123,
+          "excerpt": "app.get('/api/tasks/:id', async (req) => store.getTask(id(req)));"
+        },
+        {
+          "path": "server/db.js",
+          "start": 629,
+          "end": 632,
+          "excerpt": "export function getTask(id) {\n  const row = q('SELECT * FROM tasks WHERE id = ?').get(Number(id));\n  if (!row) throw new AppError(404, `Task ${id} not found`);\n  return withSubtasks([row])[0];"
+        },
+        {
+          "path": "server/db.js",
+          "start": 364,
+          "end": 402,
+          "excerpt": "function mapTask(r, subtasks = [], tags = []) {\n  return (\n    r && {\n      id: r.id,\n      columnId: r.column_id,\n      title: r.title,\n      description: r.description,\n      note: r.note,\n      priority: r.priority,\n      startAt: r.start_at ?? null,\n      estimateMinutes: r.estimate_minutes ?? null,\n      repeat: r.repeat ?? null,\n      dueAt: r.due_at,\n      dueHasTime: !!r.due_has_time,\n      timeSpent: r.time_spent,\n      timerStartedAt: r.timer_started_at,\n      position: r.position,\n      archived: !!r.archived,\n      archivedAt: r.archived_at,\n      completedAt: r.completed_at,\n      createdAt: r.created_at,\n      updatedAt: r.updated_at,\n      subtasks,\n      tags,\n    }\n  );\n}\n\nfunction withSubtasks(rows) {\n  if (!rows.length) return [];\n  const ids = rows.map((r) => r.id);\n  const subs = q(`SELECT * FROM subtasks WHERE task_id IN (SELECT value FROM json_each(?)) ORDER BY position`).all(JSON.stringify(ids));\n  const byTask = new Map();\n  for (const s of subs) {\n    if (!byTask.has(s.task_id)) byTask.set(s.task_id, []);\n    byTask.get(s.task_id).push(mapSubtask(s));\n  }\n  const tags = tagsFor('task_tags', 'task_id', ids);\n  return rows.map((r) => mapTask(r, byTask.get(r.id) || [], tags.get(r.id) || []));"
+        },
+        {
+          "path": "server/index.js",
+          "start": 124,
+          "end": 128,
+          "excerpt": "app.post('/api/tasks', async (req, reply) => reply.code(201).send(store.createTask(req.body)));\napp.patch('/api/tasks/:id', async (req) => store.updateTask(id(req), req.body));\napp.delete('/api/tasks/:id', async (req) => store.deleteTask(id(req)));\napp.post('/api/tasks/:id/move', async (req) => store.moveTask(id(req), req.body));\napp.post('/api/tasks/:id/complete', async (req) => store.completeTask(id(req)));"
+        },
+        {
+          "path": "server/db.js",
+          "start": 793,
+          "end": 828,
+          "excerpt": "    const changedColumn = col.id !== task.columnId;\n    const completedAt = col.isDone ? (changedColumn || !task.completedAt ? now() : task.completedAt) : null;\n    let timer = '';\n    // stop a running timer when the task lands in a done column\n    if (col.isDone && task.timerStartedAt) {\n      const extra = Math.round((Date.now() - Date.parse(task.timerStartedAt)) / 1000);\n      timer = `, timer_started_at = NULL, time_spent = time_spent + ${Math.max(0, extra)}`;\n    }\n    q(`UPDATE tasks SET column_id = ?, position = ?, completed_at = ?, updated_at = ?${timer} WHERE id = ?`).run(col.id, pos, completedAt, now(), task.id);\n    const wasDone = getColumn(task.columnId).isDone;\n    if (col.isDone && !wasDone && task.repeat) repeatTask(task, col.projectId);\n    if (!col.isDone && wasDone) unrepeatTask(task.id);\n    return getTask(task.id);\n  });\n}\n\n/**\n * A repeating task was just finished: add the next one to the project's first open column,\n * with fresh subtasks and its dates moved on. The repeat moves with it, so finishing this\n * one again (after reopening it) doesn't add a second copy.\n */\nfunction repeatTask(task, projectId) {\n  q('UPDATE tasks SET repeat = NULL WHERE id = ?').run(task.id);\n  const next = createTask({\n    columnId: defaultColumnId(projectId),\n    title: task.title,\n    description: task.description,\n    priority: task.priority,\n    estimateMinutes: task.estimateMinutes,\n    repeat: task.repeat,\n    subtasks: task.subtasks.map((s) => s.title),\n    tags: task.tags,\n    ...nextDates(task, task.repeat),\n  });\n  q('UPDATE tasks SET repeat_of = ? WHERE id = ?').run(task.id, next.id);\n  return next;"
+        },
+        {
+          "path": "server/db.js",
+          "start": 839,
+          "end": 845,
+          "excerpt": "/** Move to the first done-flagged column. */\nexport function completeTask(id) {\n  const { projectId } = getColumn(getTask(id).columnId);\n  const done = q('SELECT id FROM columns WHERE project_id = ? AND is_done = 1 ORDER BY hidden, position LIMIT 1').get(projectId);\n  if (!done) throw new AppError(400, 'No column is marked as \"done\". Mark one via its column menu.');\n  return moveTask(id, { columnId: done.id, index: 0 });\n}"
+        }
+      ]
+    },
+    {
+      "id": "start_task_timer",
+      "title": "Начать учёт времени задачи",
+      "kind": "atomic",
+      "effect": "write",
+      "bindings": [
+        {
+          "method": "POST",
+          "path": "/api/tasks/:id/timer/start",
+          "inputs": "Параметры: id (path, integer, обязателен): Идентификатор существующей задачи.. Ответ: Объект задачи: id, columnId, title, description, note, priority, startAt, estimateMinutes, repeat, dueAt, dueHasTime, timeSpent (секунды), timerStartedAt, position, archived, archivedAt, completedAt, createdAt, updatedAt, subtasks и tags."
+        }
+      ],
+      "inputs": [
+        {
+          "name": "task_id",
+          "type": "integer",
+          "description": "Идентификатор задачи."
+        }
+      ],
+      "behavior": "Подставить task_id в :id и отправить POST без тела. Повторный запуск работающего таймера ничего не меняет. Предупредить, что таймеры других задач не останавливаются.",
+      "value": "Зафиксировать начало работы.",
+      "uncertainty": [],
+      "evidence": [
+        {
+          "path": "server/index.js",
+          "start": 129,
+          "end": 131,
+          "excerpt": "app.post('/api/tasks/:id/timer/start', async (req) => store.startTimer(id(req)));\napp.post('/api/tasks/:id/timer/stop', async (req) => store.stopTimer(id(req)));\napp.post('/api/tasks/:id/subtasks', async (req, reply) => reply.code(201).send(store.addSubtask(id(req), req.body?.title)));"
+        },
+        {
+          "path": "server/db.js",
+          "start": 860,
+          "end": 877,
+          "excerpt": "export function startTimer(id) {\n  return tx(() => {\n    const task = getTask(id);\n    if (!task.timerStartedAt) q('UPDATE tasks SET timer_started_at = ?, updated_at = ? WHERE id = ?').run(now(), now(), task.id);\n    return getTask(task.id);\n  });\n}\n\nexport function stopTimer(id) {\n  return tx(() => {\n    const task = getTask(id);\n    if (task.timerStartedAt) {\n      const extra = Math.max(0, Math.round((Date.now() - Date.parse(task.timerStartedAt)) / 1000));\n      q('UPDATE tasks SET timer_started_at = NULL, time_spent = time_spent + ?, updated_at = ? WHERE id = ?').run(extra, now(), task.id);\n    }\n    return getTask(task.id);\n  });\n}"
+        },
+        {
+          "path": "server/db.js",
+          "start": 629,
+          "end": 633,
+          "excerpt": "export function getTask(id) {\n  const row = q('SELECT * FROM tasks WHERE id = ?').get(Number(id));\n  if (!row) throw new AppError(404, `Task ${id} not found`);\n  return withSubtasks([row])[0];\n}"
+        }
+      ]
+    },
+    {
+      "id": "stop_task_timer",
+      "title": "Остановить учёт времени задачи",
+      "kind": "atomic",
+      "effect": "write",
+      "bindings": [
+        {
+          "method": "POST",
+          "path": "/api/tasks/:id/timer/stop",
+          "inputs": "Параметры: id (path, integer, обязателен): Идентификатор существующей задачи.. Ответ: Объект задачи с обновлёнными timeSpent (накопленное время в секундах), timerStartedAt и updatedAt; также возвращаются остальные поля задачи, subtasks и tags."
+        }
+      ],
+      "inputs": [
+        {
+          "name": "task_id",
+          "type": "integer",
+          "description": "Идентификатор задачи."
+        }
+      ],
+      "behavior": "Передать task_id в :id и отправить POST без тела. Показать накопленное timeSpent в секундах; остановленный таймер не изменяется.",
+      "value": "Сохранить фактически затраченное время.",
+      "uncertainty": [],
+      "evidence": [
+        {
+          "path": "server/index.js",
+          "start": 129,
+          "end": 131,
+          "excerpt": "app.post('/api/tasks/:id/timer/start', async (req) => store.startTimer(id(req)));\napp.post('/api/tasks/:id/timer/stop', async (req) => store.stopTimer(id(req)));\napp.post('/api/tasks/:id/subtasks', async (req, reply) => reply.code(201).send(store.addSubtask(id(req), req.body?.title)));"
+        },
+        {
+          "path": "server/db.js",
+          "start": 868,
+          "end": 877,
+          "excerpt": "export function stopTimer(id) {\n  return tx(() => {\n    const task = getTask(id);\n    if (task.timerStartedAt) {\n      const extra = Math.max(0, Math.round((Date.now() - Date.parse(task.timerStartedAt)) / 1000));\n      q('UPDATE tasks SET timer_started_at = NULL, time_spent = time_spent + ?, updated_at = ? WHERE id = ?').run(extra, now(), task.id);\n    }\n    return getTask(task.id);\n  });\n}"
+        },
+        {
+          "path": "server/db.js",
+          "start": 629,
+          "end": 633,
+          "excerpt": "export function getTask(id) {\n  const row = q('SELECT * FROM tasks WHERE id = ?').get(Number(id));\n  if (!row) throw new AppError(404, `Task ${id} not found`);\n  return withSubtasks([row])[0];\n}"
+        }
+      ]
+    },
+    {
+      "id": "add_subtask",
+      "title": "Добавить подзадачу",
+      "kind": "atomic",
+      "effect": "write",
+      "bindings": [
+        {
+          "method": "POST",
+          "path": "/api/tasks/:id/subtasks",
+          "inputs": "Параметры: id (path, integer, обязателен): Идентификатор родительской задачи; задача должна существовать.; title (body, string, обязателен): Название подзадачи. Не допускаются null, отсутствие значения и строка из одних пробелов. Максимум 500 символов до удаления пробелов по краям; пробелы по краям удаляются. Реализация преобразует переданное ненулевое значение в строку.. Ответ: HTTP 201 и объект подзадачи: id, taskId, title, done (логическое значение), position."
+        }
+      ],
+      "inputs": [
+        {
+          "name": "task_id",
+          "type": "integer",
+          "description": "Идентификатор родительской задачи."
+        },
+        {
+          "name": "title",
+          "type": "string",
+          "description": "Непустое название подзадачи, до 500 символов."
+        }
+      ],
+      "behavior": "Подставить task_id в :id и передать title в теле. Подзадача добавляется в конец списка.",
+      "value": "Разбить работу на проверяемые шаги.",
+      "uncertainty": [
+        "Начальный done определяется схемой базы; следует показывать значение из ответа.",
+        "Начальное значение done определяется схемой SQLite; в прочитанных диапазонах определение значения по умолчанию не установлено."
+      ],
+      "evidence": [
+        {
+          "path": "server/index.js",
+          "start": 129,
+          "end": 131,
+          "excerpt": "app.post('/api/tasks/:id/timer/start', async (req) => store.startTimer(id(req)));\napp.post('/api/tasks/:id/timer/stop', async (req) => store.stopTimer(id(req)));\napp.post('/api/tasks/:id/subtasks', async (req, reply) => reply.code(201).send(store.addSubtask(id(req), req.body?.title)));"
+        },
+        {
+          "path": "server/db.js",
+          "start": 1198,
+          "end": 1209,
+          "excerpt": "function touch(taskId) {\n  q('UPDATE tasks SET updated_at = ? WHERE id = ?').run(now(), taskId);\n}\n\nexport function addSubtask(taskId, title) {\n  return tx(() => {\n    const task = getTask(taskId);\n    const { p } = q('SELECT COALESCE(MAX(position), 0) + 1024 AS p FROM subtasks WHERE task_id = ?').get(task.id);\n    const id = q('INSERT INTO subtasks (task_id, title, position) VALUES (?, ?, ?)').run(task.id, cleanText(title, 'title', { max: 500, required: true }), p).lastInsertRowid;\n    touch(task.id);\n    return mapSubtask(getSubtaskRow(id));\n  });"
+        },
+        {
+          "path": "server/db.js",
+          "start": 392,
+          "end": 415,
+          "excerpt": "function withSubtasks(rows) {\n  if (!rows.length) return [];\n  const ids = rows.map((r) => r.id);\n  const subs = q(`SELECT * FROM subtasks WHERE task_id IN (SELECT value FROM json_each(?)) ORDER BY position`).all(JSON.stringify(ids));\n  const byTask = new Map();\n  for (const s of subs) {\n    if (!byTask.has(s.task_id)) byTask.set(s.task_id, []);\n    byTask.get(s.task_id).push(mapSubtask(s));\n  }\n  const tags = tagsFor('task_tags', 'task_id', ids);\n  return rows.map((r) => mapTask(r, byTask.get(r.id) || [], tags.get(r.id) || []));\n}\n\n// ---------- validation helpers ----------\n\nfunction cleanText(v, field, { max = 20000, required = false } = {}) {\n  if (v == null) {\n    if (required) throw new AppError(400, `${field} is required`);\n    return '';\n  }\n  const s = String(v);\n  if (required && !s.trim()) throw new AppError(400, `${field} cannot be empty`);\n  if (s.length > max) throw new AppError(400, `${field} is too long (max ${max})`);\n  return required ? s.trim() : s;"
+        }
+      ]
+    },
+    {
+      "id": "set_subtask_done",
+      "title": "Отметить выполнение подзадачи",
+      "kind": "atomic",
+      "effect": "write",
+      "bindings": [
+        {
+          "method": "PATCH",
+          "path": "/api/subtasks/:id",
+          "inputs": "Параметры: id (path, integer, обязателен): Идентификатор подзадачи.; title (body, string, необязателен): Новое название: непустое после удаления крайних пробелов, не более 500 символов до обрезки пробелов.; done (body, boolean, необязателен): Признак выполнения. Реализация преобразует значение по правилам истинности JavaScript, без строгой проверки логического типа.; index (body, integer, необязателен): Новая позиция среди подзадач той же задачи, начиная с нуля. Значение преобразуется в число и ограничивается диапазоном от нуля до количества остальных подзадач.. Ответ: Обновлённая подзадача: id, taskId, title, done (логическое значение), position (внутренний ключ порядка, не индекс)."
+        }
+      ],
+      "inputs": [
+        {
+          "name": "subtask_id",
+          "type": "integer",
+          "description": "Идентификатор подзадачи."
+        },
+        {
+          "name": "done",
+          "type": "boolean",
+          "description": "true — выполнена, false — снова требует выполнения."
+        }
+      ],
+      "behavior": "Передать subtask_id в :id и только done в теле PATCH. Родительская задача автоматически не завершается.",
+      "value": "Поддерживать актуальный контрольный список.",
+      "uncertainty": [
+        "Точный эффект touch и статус ошибки при отсутствии подзадачи не установлены: реализации этих вспомогательных функций не прочитаны.",
+        "Строгой проверки целочисленности index в прочитанном коде нет."
+      ],
+      "evidence": [
+        {
+          "path": "server/index.js",
+          "start": 149,
+          "end": 150,
+          "excerpt": "app.patch('/api/subtasks/:id', async (req) => store.updateSubtask(id(req), req.body));\napp.delete('/api/subtasks/:id', async (req) => store.deleteSubtask(id(req)));"
+        },
+        {
+          "path": "server/db.js",
+          "start": 1212,
+          "end": 1224,
+          "excerpt": "export function updateSubtask(id, patch = {}) {\n  return tx(() => {\n    const row = getSubtaskRow(id);\n    if (patch.title !== undefined) q('UPDATE subtasks SET title = ? WHERE id = ?').run(cleanText(patch.title, 'title', { max: 500, required: true }), row.id);\n    if (patch.done !== undefined) q('UPDATE subtasks SET done = ? WHERE id = ?').run(patch.done ? 1 : 0, row.id);\n    if (patch.index !== undefined) {\n      const sibs = q('SELECT id FROM subtasks WHERE task_id = ? AND id != ? ORDER BY position').all(row.task_id, row.id);\n      sibs.splice(Math.max(0, Math.min(Number(patch.index), sibs.length)), 0, { id: row.id });\n      sibs.forEach((s, i) => q('UPDATE subtasks SET position = ? WHERE id = ?').run((i + 1) * 1024, s.id));\n    }\n    touch(row.task_id);\n    return mapSubtask(getSubtaskRow(row.id));\n  });"
+        },
+        {
+          "path": "server/db.js",
+          "start": 407,
+          "end": 415,
+          "excerpt": "function cleanText(v, field, { max = 20000, required = false } = {}) {\n  if (v == null) {\n    if (required) throw new AppError(400, `${field} is required`);\n    return '';\n  }\n  const s = String(v);\n  if (required && !s.trim()) throw new AppError(400, `${field} cannot be empty`);\n  if (s.length > max) throw new AppError(400, `${field} is too long (max ${max})`);\n  return required ? s.trim() : s;"
+        }
+      ]
+    },
+    {
+      "id": "set_task_archived",
+      "title": "Архивировать или восстановить задачу",
+      "kind": "atomic",
+      "effect": "write",
+      "bindings": [
+        {
+          "method": "PATCH",
+          "path": "/api/tasks/:id",
+          "inputs": "Параметры: id (path, integer, обязателен): Идентификатор существующей задачи.; title (body, string, необязателен): Новое непустое название, максимум 500 символов; крайние пробелы удаляются.; description (body, string, необязателен): Описание, максимум 20000 символов; null очищает.; note (body, string, необязателен): Заметка, максимум 20000 символов; null очищает.; priority (body, string, необязателен): Приоритет: none, low, medium, high, urgent.; dueAt (body, string, необязателен): Срок YYYY-MM-DD либо дата и время ISO; null или пустая строка очищают.; startAt (body, string, необязателен): Дата начала YYYY-MM-DD; дата со временем преобразуется в локальную дату. null или пустая строка очищают.; estimateMinutes (body, number, необязателен): Неотрицательная оценка в минутах, округляется до целого; предел 60 рабочих дней. null, пустая строка или 0 очищают.; repeat (body, string, необязателен): Повторение: daily, weekdays, weekly, biweekly, monthly, yearly; поддерживаются английские названия и синонимы. null или пустая строка отключают.; timeSpent (body, number, необязателен): Накопленное время в секундах. Приводится к числу, округляется и ограничивается снизу нулём; нечисловое значение превращается в 0.; archived (body, boolean, необязателен): Архивировать или восстановить задачу. Реализация проверяет истинность переданного значения.; tags (body, array, необязателен): Полная замена списка названий тегов; [] удаляет все связи с тегами.; columnId (body, integer, необязателен): Новая колонка; при отличии от текущей задача перемещается в её конец.. Ответ: Обновлённый объект задачи, включая id, columnId, текстовые поля, priority, startAt, dueAt, dueHasTime, estimateMinutes, repeat, timeSpent, timerStartedAt, position, archived, archivedAt, completedAt, createdAt, updatedAt, subtasks и tags."
+        }
+      ],
+      "inputs": [
+        {
+          "name": "task_id",
+          "type": "integer",
+          "description": "Идентификатор задачи."
+        },
+        {
+          "name": "archived",
+          "type": "boolean",
+          "description": "true — архивировать, false — восстановить."
+        }
+      ],
+      "behavior": "Передать task_id в путь, archived в тело. Предупредить: восстановление помещает задачу в конец текущей колонки, а из скрытой колонки — в колонку по умолчанию того же проекта.",
+      "value": "Убрать карточку из текущей работы без удаления или вернуть её.",
+      "uncertainty": [
+        "Точные числовые ограничения оценки и тегов не установлены по прочитанным фрагментам.",
+        "Коды ошибок для отсутствующей задачи или колонки и полная форма ошибок не установлены."
+      ],
+      "evidence": [
+        {
+          "path": "server/index.js",
+          "start": 123,
+          "end": 128,
+          "excerpt": "app.get('/api/tasks/:id', async (req) => store.getTask(id(req)));\napp.post('/api/tasks', async (req, reply) => reply.code(201).send(store.createTask(req.body)));\napp.patch('/api/tasks/:id', async (req) => store.updateTask(id(req), req.body));\napp.delete('/api/tasks/:id', async (req) => store.deleteTask(id(req)));\napp.post('/api/tasks/:id/move', async (req) => store.moveTask(id(req), req.body));\napp.post('/api/tasks/:id/complete', async (req) => store.completeTask(id(req)));"
+        },
+        {
+          "path": "server/db.js",
+          "start": 713,
+          "end": 749,
+          "excerpt": "export function updateTask(id, patch = {}) {\n  return tx(() => {\n    const task = getTask(id);\n    const sets = [];\n    const vals = [];\n    if (patch.title !== undefined) sets.push('title = ?'), vals.push(cleanText(patch.title, 'title', { max: 500, required: true }));\n    if (patch.description !== undefined) sets.push('description = ?'), vals.push(cleanText(patch.description, 'description'));\n    if (patch.note !== undefined) sets.push('note = ?'), vals.push(cleanText(patch.note, 'note'));\n    if (patch.priority !== undefined) {\n      if (!PRIORITIES.includes(patch.priority)) throw new AppError(400, `priority must be one of ${PRIORITIES.join(', ')}`);\n      sets.push('priority = ?'), vals.push(patch.priority);\n    }\n    if (patch.dueAt !== undefined) {\n      const [due, hasTime] = parseDue(patch.dueAt);\n      sets.push('due_at = ?', 'due_has_time = ?'), vals.push(due, hasTime);\n    }\n    if (patch.startAt !== undefined) sets.push('start_at = ?'), vals.push(parseStart(patch.startAt));\n    if (patch.estimateMinutes !== undefined) sets.push('estimate_minutes = ?'), vals.push(cleanEstimate(patch.estimateMinutes));\n    if (patch.repeat !== undefined) sets.push('repeat = ?'), vals.push(cleanRepeat(patch.repeat));\n    if (patch.startAt !== undefined || patch.dueAt !== undefined) {\n      checkSpan(patch.startAt !== undefined ? parseStart(patch.startAt) : task.startAt, patch.dueAt !== undefined ? parseDue(patch.dueAt)[0] : task.dueAt);\n    }\n    if (patch.timeSpent !== undefined) sets.push('time_spent = ?'), vals.push(Math.max(0, Math.round(Number(patch.timeSpent) || 0)));\n    if (patch.archived !== undefined) {\n      sets.push('archived = ?', 'archived_at = ?'), vals.push(patch.archived ? 1 : 0, patch.archived ? now() : null);\n      if (!patch.archived) {\n        // restore to the bottom of its column (or the default column if that one is hidden)\n        const col = getColumn(task.columnId);\n        const colId = col.hidden ? defaultColumnId(col.projectId) : col.id;\n        const { p } = q('SELECT COALESCE(MAX(position), 0) + 1024 AS p FROM tasks WHERE column_id = ? AND archived = 0').get(colId);\n        sets.push('column_id = ?', 'position = ?'), vals.push(colId, p);\n      }\n    }\n    if (patch.tags !== undefined) {\n      setTags('task_tags', 'task_id', task.id, patch.tags);\n      if (!sets.length) sets.push('updated_at = ?'), vals.push(now());\n    }"
+        },
+        {
+          "path": "server/db.js",
+          "start": 750,
+          "end": 767,
+          "excerpt": "    if (sets.length) {\n      if (!sets.includes('updated_at = ?')) sets.push('updated_at = ?'), vals.push(now());\n      q(`UPDATE tasks SET ${sets.join(', ')} WHERE id = ?`).run(...vals, task.id);\n    }\n    if (patch.columnId !== undefined && patch.columnId !== task.columnId) moveTask(task.id, { columnId: patch.columnId });\n    return getTask(task.id);\n  });\n}\n\n/**\n * Where a task lands when it moves to another project: the column with the same name,\n * else the first visible column of the same kind (done or not), else the first column.\n */\nexport function columnForMove(task, projectId) {\n  const from = getColumn(task.columnId);\n  const cols = listColumns(getProject(projectId).id);\n  if (!cols.length) throw new AppError(400, 'That project has no columns to move the task into.');\n  return cols.find((c) => norm(c.name) === norm(from.name)) || cols.find((c) => !c.hidden && c.isDone === from.isDone) || cols[0];"
+        }
+      ]
+    },
+    {
+      "id": "suggest_project_schedule",
+      "title": "Предложить план работы по проекту",
+      "kind": "atomic",
+      "effect": "read",
+      "bindings": [
+        {
+          "method": "POST",
+          "path": "/api/calendar/suggest",
+          "inputs": "Параметры: from (body, string, необязателен): Первый день диапазона включительно, YYYY-MM-DD; по умолчанию сегодняшний локальный день.; to (body, string, необязателен): Последний день включительно, YYYY-MM-DD; по умолчанию воскресенье недели from. Не раньше from; диапазон ограничен 62 днями.; projectId (body, integer, необязателен): Фильтр по идентификатору проекта; значение сравнивается после преобразования в число.; minPriority (body, string, необязателен): Минимальный приоритет включительно: none, low, medium, high, urgent. Пустое значение не ограничивает приоритет; неизвестное непустое значение вызывает 400.; taskIds (body, array, необязателен): Идентификаторы задач для планирования; элементы преобразуются в числа. Отсутствующий или пустой список не ограничивает выбор.. Ответ: from, to — фактические даты диапазона; considered — число выбранных задач; bookings — предложения с taskId, title, projectId, priority, start и end в ISO, minutes; unplaced — неразмещённые минуты с теми же сведениями о задаче и reason: deadline либо time; needsEstimate — сведения о задачах без оценки. bookings ещё не являются сохранёнными блоками."
+        }
+      ],
+      "inputs": [
+        {
+          "name": "project_id",
+          "type": "integer",
+          "description": "Идентификатор проекта."
+        },
+        {
+          "name": "from",
+          "type": "string",
+          "description": "Первый день периода, YYYY-MM-DD."
+        },
+        {
+          "name": "to",
+          "type": "string",
+          "description": "Последний день периода, YYYY-MM-DD; диапазон до 62 дней."
+        },
+        {
+          "name": "min_priority",
+          "type": "string",
+          "description": "Минимальный приоритет: none, low, medium, high или urgent."
+        }
+      ],
+      "behavior": "Передать project_id как projectId, from и to без переименования, min_priority как minPriority в тело POST. Показать bookings, unplaced и needsEstimate. Явно сообщить, что предложения не сохранены в календаре.",
+      "value": "Распределить оставшуюся оценку по рабочим часам с учётом сроков и занятости.",
+      "uncertainty": [],
+      "evidence": [
+        {
+          "path": "server/db.js",
+          "start": 1474,
+          "end": 1495,
+          "excerpt": "/** Open tasks that can be planned: in active projects and visible columns that aren't done. */\nexport function plannableTasks({ projectId, minPriority, taskIds } = {}) {\n  const rows = q(\n    `SELECT t.*, c.project_id AS project_id FROM tasks t JOIN columns c ON c.id = t.column_id JOIN projects p ON p.id = c.project_id\n     WHERE t.archived = 0 AND p.archived = 0 AND c.hidden = 0 AND c.is_done = 0 ORDER BY p.position, c.position, t.position`\n  ).all();\n  const min = minPriority ? PRIORITIES.indexOf(minPriority) : 0;\n  if (min < 0) throw new AppError(400, `priority must be one of ${PRIORITIES.join(', ')}`);\n  const ids = taskIds?.length ? new Set(taskIds.map(Number)) : null;\n  const keep = rows.filter((r) => (projectId == null || r.project_id === Number(projectId)) && PRIORITIES.indexOf(r.priority) >= min && (!ids || ids.has(r.id)));\n  return withSubtasks(keep).map((t, i) => ({ ...t, projectId: keep[i].project_id }));\n}\n\n/** [start, end) in ms for a range of whole days ('YYYY-MM-DD', both included). */\nfunction dayRange(from, to, { maxDays = 120 } = {}) {\n  const a = parseDay(from, 'from');\n  const b = parseDay(to, 'to');\n  if (b < a) throw new AppError(400, 'The end of the range is before its start');\n  const start = dayDate(a).getTime();\n  const end = dayDate(addDays(b, 1)).getTime();\n  if (end - start > maxDays * 86400000) throw new AppError(400, `Ask for at most ${maxDays} days at a time`);\n  return { a, b, start, end };"
+        },
+        {
+          "path": "server/db.js",
+          "start": 1524,
+          "end": 1549,
+          "excerpt": "export function suggestSchedule({ from, to, projectId, minPriority, taskIds, now: at = Date.now() } = {}) {\n  const today = localDate(new Date(at));\n  const { a, b, start, end } = dayRange(from || today, to || addDays(weekStart(from || today), 6), { maxDays: 62 });\n  const tasks = plannableTasks({ projectId, minPriority, taskIds });\n  const settings = getCalendarSettings();\n  const plan = suggestPlan({\n    tasks,\n    booked: bookedMinutes(at),\n    week: settings.week,\n    occurrences: listBlocks({ from: start, to: end }),\n    from: start,\n    to: end,\n    now: at,\n    maxSession: settings.sessionMinutes,\n  });\n  const byId = new Map(tasks.map((t) => [t.id, t]));\n  const about = (id) => ({ taskId: id, title: byId.get(id).title, projectId: byId.get(id).projectId, priority: byId.get(id).priority });\n  return {\n    from: a,\n    to: b,\n    considered: tasks.length,\n    bookings: plan.bookings.map((x) => ({ ...x, ...about(x.taskId) })),\n    unplaced: plan.unplaced.map((x) => ({ ...x, ...about(x.taskId) })),\n    needsEstimate: plan.needsEstimate.map(about),\n  };\n}"
+        },
+        {
+          "path": "shared/calendar.js",
+          "start": 276,
+          "end": 315,
+          "excerpt": "export function suggestPlan({ tasks, booked = {}, week, occurrences, from, to, now = Date.now(), maxSession = DEFAULT_SESSION, minSession = 30 }) {\n  let free = freeTime({ week, occurrences, from, to, now });\n  const order = [...tasks].sort(\n    (a, b) => PRIORITY_RANK[a.priority] - PRIORITY_RANK[b.priority] || (deadlineOf(a) ?? Infinity) - (deadlineOf(b) ?? Infinity) || a.id - b.id\n  );\n  const bookings = [];\n  const unplaced = [];\n  const needsEstimate = [];\n  for (const t of order) {\n    const left = unbooked(t, booked[t.id] || 0);\n    if (left == null) {\n      needsEstimate.push(t.id);\n      continue;\n    }\n    let need = Math.ceil(left / SLOT) * SLOT;\n    if (!need) continue;\n    const due = deadlineOf(t);\n    // overdue work goes in as soon as possible\n    const limit = due != null && due > now ? due : to;\n    const earliest = t.startAt ? dayDate(t.startAt).getTime() : 0;\n    // one session per stretch first; when that isn't enough, more passes fill what's left\n    for (let progress = true; need > 0 && progress; ) {\n      progress = false;\n      const next = [];\n      for (const [s, e] of free) {\n        const a = Math.max(s, earliest);\n        const fit = Math.floor((Math.min(e, limit) - a) / MIN / SLOT) * SLOT;\n        const take = Math.min(need, maxSession, fit);\n        if (need > 0 && take > 0 && (take >= minSession || take === need)) {\n          bookings.push({ taskId: t.id, start: new Date(a).toISOString(), end: new Date(a + take * MIN).toISOString(), minutes: take });\n          need -= take;\n          progress = true;\n          next.push(...[[s, a], [a + take * MIN, e]].filter(([x, y]) => y - x >= SLOT * MIN));\n        } else next.push([s, e]);\n      }\n      free = next.sort((x, y) => x[0] - y[0]);\n    }\n    if (need > 0) unplaced.push({ taskId: t.id, minutes: need, reason: due != null && due > now && due < to ? 'deadline' : 'time' });\n  }\n  return { bookings: bookings.sort((x, y) => x.start.localeCompare(y.start)), unplaced, needsEstimate };"
+        }
+      ]
+    },
+    {
+      "id": "book_task_time",
+      "title": "Зарезервировать время для задачи",
+      "kind": "atomic",
+      "effect": "write",
+      "bindings": [
+        {
+          "method": "POST",
+          "path": "/api/blocks",
+          "inputs": "Параметры: kind (body, string, необязателен): Тип: busy — занятость, task — работа над задачей, off — выходной. По умолчанию task при ненулевом taskId, иначе busy.; title (body, string, необязателен): Название, максимум 200 символов; внешние пробелы удаляются.; note (body, string, необязателен): Заметка, максимум 2000 символов.; taskId (body, integer, необязателен): Идентификатор существующей задачи; обязателен для kind=task. Для остальных типов связь с задачей сбрасывается в null.; allDay (body, boolean, необязателен): Блок на целый день; по умолчанию false.; startAt (body, string, обязателен): Начало: для allDay дата YYYY-MM-DD, иначе дата со временем, например YYYY-MM-DDTHH:MM или ISO. Время без смещения трактуется как локальное.; endAt (body, string, необязателен): Конец в формате startAt. Обязателен для временного блока: строго позже начала, длительность до 24 часов. Для allDay по умолчанию startAt, конечный день включён; разница дат не более 366 суток.; repeat (body, string, необязателен): Повтор: daily, weekdays, weekly, biweekly, monthly, yearly. null или пустая строка отключают повтор; также принимаются английские названия и псевдонимы, например day, week, fortnightly, annually, none, never, no, off.; repeatUntil (body, string, необязателен): Последняя дата повторения YYYY-MM-DD; применяется только при включённом repeat, не раньше первого дня блока. При отсутствии ограничения сохраняется null.. Ответ: HTTP 201, объект блока: id, kind, title, note, taskId, allDay, startAt, endAt, repeat, repeatUntil, skips, createdAt, updatedAt. skips содержит исключённые даты повторений."
+        }
+      ],
+      "inputs": [
+        {
+          "name": "task_id",
+          "type": "integer",
+          "description": "Идентификатор задачи."
+        },
+        {
+          "name": "start_at",
+          "type": "string",
+          "description": "Дата и время начала, предпочтительно ISO со смещением."
+        },
+        {
+          "name": "end_at",
+          "type": "string",
+          "description": "Дата и время конца: позже начала, длительность не более 24 часов."
+        }
+      ],
+      "behavior": "Отправить kind='task', allDay=false, taskId из task_id, startAt из start_at и endAt из end_at. Предупредить, что пересечения не проверяются, блок не запускает таймер и не увеличивает фактическое время работы.",
+      "value": "Закрепить конкретный рабочий интервал в календаре.",
+      "uncertainty": [
+        "Полный перечень принимаемых текстовых псевдонимов repeat не перечислен в параметре; канонические значения установлены."
+      ],
+      "evidence": [
+        {
+          "path": "server/index.js",
+          "start": 139,
+          "end": 146,
+          "excerpt": "app.post('/api/calendar/suggest', async (req) => {\n  const { from, to, projectId, minPriority, taskIds } = req.body || {};\n  return store.suggestSchedule({ from, to, projectId, minPriority, taskIds });\n});\napp.post('/api/blocks', async (req, reply) => reply.code(201).send(store.createBlock(req.body)));\napp.post('/api/blocks/batch', async (req, reply) => reply.code(201).send(store.createBlocks(req.body?.blocks)));\n// ?occurrence=YYYY-MM-DD targets one event of a repeating block; &scope=all changes the whole series\napp.patch('/api/blocks/:id', async (req) => store.updateBlock(id(req), req.body, { occurrence: req.query.occurrence, scope: req.query.scope }));"
+        },
+        {
+          "path": "server/db.js",
+          "start": 1289,
+          "end": 1323,
+          "excerpt": "/** Validate a whole block; returns the values to store. */\nfunction cleanBlock(b) {\n  const kind = b.kind ?? (b.taskId != null ? 'task' : 'busy');\n  if (!BLOCK_KIND_KEYS.includes(kind)) throw new AppError(400, `kind must be one of ${BLOCK_KIND_KEYS.join(', ')}`);\n  const taskId = kind === 'task' && b.taskId != null && b.taskId !== '' ? getTask(b.taskId).id : null;\n  if (kind === 'task' && !taskId) throw new AppError(400, 'Task time needs a task to book it for');\n  const allDay = !!b.allDay;\n  let startAt;\n  let endAt;\n  if (allDay) {\n    startAt = parseDay(b.startAt, 'start');\n    endAt = b.endAt ? parseDay(b.endAt, 'end') : startAt;\n    if (endAt < startAt) throw new AppError(400, 'The block ends before it starts');\n    if (dayDate(endAt) - dayDate(startAt) > 366 * 86400000) throw new AppError(400, 'An all-day block can be at most a year long');\n  } else {\n    startAt = parseMoment(b.startAt, 'start');\n    endAt = parseMoment(b.endAt, 'end');\n    const len = Date.parse(endAt) - Date.parse(startAt);\n    if (len <= 0) throw new AppError(400, 'A block has to end after it starts');\n    if (len > MAX_TIMED_BLOCK) throw new AppError(400, 'A timed block can be at most 24 hours. Use an all-day block for longer.');\n  }\n  const repeat = cleanRepeat(b.repeat);\n  const repeatUntil = repeat && b.repeatUntil ? parseDay(b.repeatUntil, 'repeat until') : null;\n  if (repeatUntil && repeatUntil < (allDay ? startAt : localDate(new Date(startAt)))) throw new AppError(400, 'The repeat can’t end before the first one');\n  return {\n    kind,\n    title: cleanText(b.title, 'title', { max: 200 }).trim(),\n    note: cleanText(b.note, 'note', { max: 2000 }),\n    taskId,\n    allDay,\n    startAt,\n    endAt,\n    repeat,\n    repeatUntil,\n  };"
+        },
+        {
+          "path": "server/db.js",
+          "start": 1326,
+          "end": 1348,
+          "excerpt": "export function createBlock(input = {}) {\n  return tx(() => {\n    const v = cleanBlock(input);\n    const id = q('INSERT INTO blocks (kind, title, note, task_id, all_day, start_at, end_at, repeat, repeat_until) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)').run(\n      v.kind,\n      v.title,\n      v.note,\n      v.taskId,\n      v.allDay ? 1 : 0,\n      v.startAt,\n      v.endAt,\n      v.repeat,\n      v.repeatUntil\n    ).lastInsertRowid;\n    return getBlock(id);\n  });\n}\n\n/** Create several blocks at once, all or nothing (e.g. an accepted plan). */\nexport function createBlocks(list) {\n  if (!Array.isArray(list) || !list.length) throw new AppError(400, 'blocks must be a non-empty list');\n  if (list.length > 200) throw new AppError(400, 'That’s too many blocks at once (at most 200)');\n  return tx(() => list.map((b) => createBlock(b)));"
+        }
+      ]
+    },
+    {
+      "id": "show_reminder_settings",
+      "title": "Показать настройки напоминаний",
+      "kind": "atomic",
+      "effect": "read",
+      "bindings": [
+        {
+          "method": "GET",
+          "path": "/api/settings/reminders",
+          "inputs": "Параметров нет. Ответ: Объект настроек: enabled — общее включение; dayBefore — накануне срока; morningOf — утром в день срока; hourBefore — заранее перед сроком с указанным временем; leadMinutes — упреждение в минутах; overdue — уведомление о просрочке; morningTime — местное утреннее время HH:MM; blocks — напоминания о календарных блоках; blockLead — упреждение для блоков в минутах. Значения по умолчанию: все переключатели true, leadMinutes 60, morningTime «09:00», blockLead 10."
+        }
+      ],
+      "inputs": [],
+      "behavior": "Получить настройки без параметров. Показать общее включение, правила уведомлений о сроках и блоках, интервалы упреждения и утреннее время в локальном часовом поясе сервера.",
+      "value": "Понять, когда приложение будет напоминать о работе.",
+      "uncertainty": [],
+      "evidence": [
+        {
+          "path": "server/index.js",
+          "start": 87,
+          "end": 92,
+          "excerpt": "const reminders = startReminders({ broadcast: send });\n\napp.get('/api/settings/reminders', async () => store.getReminderSettings());\napp.patch('/api/settings/reminders', async (req) => store.updateReminderSettings(req.body));\napp.get('/api/push/key', async () => ({ publicKey: reminders.publicKey }));\napp.post('/api/push/subscribe', async (req) => store.savePushSubscription(req.body));"
+        },
+        {
+          "path": "server/db.js",
+          "start": 1553,
+          "end": 1577,
+          "excerpt": "export const REMINDER_DEFAULTS = {\n  enabled: true,\n  dayBefore: true,\n  morningOf: true,\n  hourBefore: true,\n  leadMinutes: 60,\n  overdue: true,\n  morningTime: '09:00',\n  // calendar blocks (meetings and task time) remind shortly before they start\n  blocks: true,\n  blockLead: 10,\n};\n\nfunction getSetting(key, fallback) {\n  const r = q('SELECT value FROM settings WHERE key = ?').get(key);\n  return r ? JSON.parse(r.value) : fallback;\n}\n\nfunction setSetting(key, value) {\n  q('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value').run(key, JSON.stringify(value));\n}\n\nexport function getReminderSettings() {\n  return { ...REMINDER_DEFAULTS, ...getSetting('reminders', {}) };\n}"
+        },
+        {
+          "path": "server/reminders.js",
+          "start": 19,
+          "end": 38,
+          "excerpt": "/** When each enabled reminder for a task should fire. */\nexport function reminderTimes(task, settings) {\n  const timed = !!task.due_has_time;\n  const due = timed ? new Date(task.due_at) : null;\n  const day = timed ? localDateOf(due) : task.due_at;\n  const out = [];\n  if (settings.dayBefore) out.push({ kind: 'dayBefore', at: atLocal(day, settings.morningTime, -1) });\n  if (settings.morningOf) {\n    const morning = atLocal(day, settings.morningTime);\n    if (!timed || morning < due) out.push({ kind: 'morningOf', at: morning });\n  }\n  if (settings.hourBefore && timed) out.push({ kind: 'hourBefore', at: new Date(due - settings.leadMinutes * 60000) });\n  // a whole-day task becomes overdue at midnight; tell the user at their morning time instead\n  if (settings.overdue) out.push({ kind: 'overdue', at: timed ? due : atLocal(day, settings.morningTime, 1) });\n  return out;\n}\n\n/** Reminders that should go out at `now` (not yet de-duplicated against the sent log). */\nexport function dueReminders(tasks, settings, now = new Date()) {\n  if (!settings.enabled) return [];"
+        }
+      ]
+    },
+    {
+      "id": "set_reminders_enabled",
+      "title": "Включить или выключить напоминания",
+      "kind": "atomic",
+      "effect": "write",
+      "bindings": [
+        {
+          "method": "PATCH",
+          "path": "/api/settings/reminders",
+          "inputs": "Параметры: enabled (body, boolean, необязателен): Общее включение напоминаний; true или false. По умолчанию true.; dayBefore (body, boolean, необязателен): Напоминать накануне срока в morningTime; true или false. По умолчанию true.; morningOf (body, boolean, необязателен): Напоминать в morningTime в день срока; для срока с временем — только если утро раньше срока. true или false; по умолчанию true.; hourBefore (body, boolean, необязателен): Напоминать за leadMinutes до срока задачи, если у срока задано время. true или false; по умолчанию true.; leadMinutes (body, number, необязателен): Упреждение напоминания перед сроком, минуты. Значение преобразуется через Number и округляется до целого; результат должен быть от 5 до 1440 включительно. По умолчанию 60.; overdue (body, boolean, необязателен): Уведомлять о просрочке: в момент срока с временем либо следующим утром для срока без времени. true или false; по умолчанию true.; morningTime (body, string, необязателен): Утреннее время в локальном часовом поясе процесса сервера, строго HH:MM, от 00:00 до 23:59. По умолчанию «09:00».; blocks (body, boolean, необязателен): Включить напоминания перед календарными встречами и временем задач; блоки на весь день и время отдыха исключаются. true или false; по умолчанию true.; blockLead (body, number, необязателен): Упреждение перед календарным блоком, минуты. Значение преобразуется через Number и округляется до целого; результат должен быть от 1 до 240 включительно. По умолчанию 10.. Ответ: Полный объект сохранённых настроек: enabled, dayBefore, morningOf, hourBefore, leadMinutes, overdue, morningTime, blocks, blockLead. Ошибки API возвращаются объектом с полем error."
+        }
+      ],
+      "inputs": [
+        {
+          "name": "enabled",
+          "type": "boolean",
+          "description": "Включить или выключить напоминания в целом."
+        }
+      ],
+      "behavior": "Отправить только enabled в теле PATCH. Другие настройки сохраняются. Сообщить, что изменение влияет на последующий расчёт напоминаний и само по себе не отправляет уведомления.",
+      "value": "Управлять напоминаниями без изменения отдельных правил.",
+      "uncertainty": [
+        "Отдельная схема проверки типа всего тела запроса не задана; поведение некорректного тела, например null, не определено как контракт API."
+      ],
+      "evidence": [
+        {
+          "path": "server/index.js",
+          "start": 87,
+          "end": 92,
+          "excerpt": "const reminders = startReminders({ broadcast: send });\n\napp.get('/api/settings/reminders', async () => store.getReminderSettings());\napp.patch('/api/settings/reminders', async (req) => store.updateReminderSettings(req.body));\napp.get('/api/push/key', async () => ({ publicKey: reminders.publicKey }));\napp.post('/api/push/subscribe', async (req) => store.savePushSubscription(req.body));"
+        },
+        {
+          "path": "server/db.js",
+          "start": 1575,
+          "end": 1600,
+          "excerpt": "export function getReminderSettings() {\n  return { ...REMINDER_DEFAULTS, ...getSetting('reminders', {}) };\n}\n\nexport function updateReminderSettings(patch = {}) {\n  return tx(() => {\n    const next = { ...getReminderSettings() };\n    for (const k of ['enabled', 'dayBefore', 'morningOf', 'hourBefore', 'overdue', 'blocks']) if (patch[k] !== undefined) next[k] = !!patch[k];\n    if (patch.leadMinutes !== undefined) {\n      const m = Math.round(Number(patch.leadMinutes));\n      if (!(m >= 5 && m <= 24 * 60)) throw new AppError(400, 'leadMinutes must be between 5 and 1440');\n      next.leadMinutes = m;\n    }\n    if (patch.blockLead !== undefined) {\n      const m = Math.round(Number(patch.blockLead));\n      if (!(m >= 1 && m <= 240)) throw new AppError(400, 'blockLead must be between 1 and 240');\n      next.blockLead = m;\n    }\n    if (patch.morningTime !== undefined) {\n      if (!/^([01]\\d|2[0-3]):[0-5]\\d$/.test(String(patch.morningTime))) throw new AppError(400, 'morningTime must be HH:MM');\n      next.morningTime = patch.morningTime;\n    }\n    setSetting('reminders', next);\n    return next;\n  });\n}"
+        },
+        {
+          "path": "server/reminders.js",
+          "start": 19,
+          "end": 38,
+          "excerpt": "/** When each enabled reminder for a task should fire. */\nexport function reminderTimes(task, settings) {\n  const timed = !!task.due_has_time;\n  const due = timed ? new Date(task.due_at) : null;\n  const day = timed ? localDateOf(due) : task.due_at;\n  const out = [];\n  if (settings.dayBefore) out.push({ kind: 'dayBefore', at: atLocal(day, settings.morningTime, -1) });\n  if (settings.morningOf) {\n    const morning = atLocal(day, settings.morningTime);\n    if (!timed || morning < due) out.push({ kind: 'morningOf', at: morning });\n  }\n  if (settings.hourBefore && timed) out.push({ kind: 'hourBefore', at: new Date(due - settings.leadMinutes * 60000) });\n  // a whole-day task becomes overdue at midnight; tell the user at their morning time instead\n  if (settings.overdue) out.push({ kind: 'overdue', at: timed ? due : atLocal(day, settings.morningTime, 1) });\n  return out;\n}\n\n/** Reminders that should go out at `now` (not yet de-duplicated against the sent log). */\nexport function dueReminders(tasks, settings, now = new Date()) {\n  if (!settings.enabled) return [];"
+        }
+      ]
+    }
+  ],
+  "coverage_notes": [
+    "Выбраны 24 наиболее полезные возможности; отдельные изменения проектов, тегов, колонок, описаний и правил повторения не включены из-за лимита, хотя многие доступны скалярными PATCH-запросами.",
+    "Поиск и фильтрация задач на сервере недоступны генератору: list_tasks принимает фильтры только через query. Предложено полезное чтение выборки по умолчанию без обещания полноты.",
+    "Просмотр календаря за период не предложен: get_calendar требует from и to в query, которые генератор не поддерживает.",
+    "Автоматическое сохранение предложенного плана не предложено: bookings нельзя преобразовать в объекты blocks с переименованием start/end в startAt/endAt; нет циклов для создания отдельных блоков. Пустой или слишком большой массив также требует недоступной проверки и ветвления.",
+    "Рабочую неделю нельзя задавать произвольными скалярными входами: week — вложенный массив. Изменение sessionMinutes технически доступно отдельно, но не вошло в лимит.",
+    "Сохранение push-подписки требует вложенного объекта keys и не укладывается в плоское тело. Получение ключа само по себе не создаёт браузерную подписку.",
+    "Тестовая рассылка не включена: она отправляется всем подпискам и SSE-клиентам, может удалять недействительные подписки и не является персональной проверкой.",
+    "Изменение или удаление одного повторения календарного блока требует query-параметра occurrence. Без него операция затрагивает исходную запись или всю серию.",
+    "Безвозвратное удаление проектов и колонок не предложено как повседневная возможность; для задач выбран обратимый архив.",
+    "Добавление тега с сохранением текущих тегов требует чтения массива и его дополнения. Общий механизм разрешён генератором, но такие возможности не вошли в выбранный приоритетный набор.",
+    "Условное завершение использует только поддерживаемую проверку каждого subtasks.done. Другие произвольные условия, выбор элемента массива и остановка всех остальных таймеров не выражаются фиксированной последовательностью без циклов и ветвления.",
+    "API не имеет аутентификации; предлагаемые действия не следует трактовать как проверку прав доступа. При публикации приложения за пределами localhost необходима внешняя защита."
+  ]
+}
