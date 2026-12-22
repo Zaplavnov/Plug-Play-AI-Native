@@ -25,6 +25,7 @@ pnp-chat = "pnp_runtime.cli:main"
 pnp-eval = "pnp_runtime.evals:main"
 pnp-approve = "pnp_runtime.approve:main"
 pnp-serve = "pnp_runtime.server:main"
+pnp-trace = "pnp_runtime.trace:main"
 
 [build-system]
 requires = ["hatchling"]

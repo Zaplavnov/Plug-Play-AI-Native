@@ -54,6 +54,13 @@ class Audit(Section):
     path: Path | None = None
 
 
+class Trace(Section):
+    # JSON Lines file with every model and tool call; relative to the configuration file.
+    path: Path | None = None
+    # Also record message and tool texts. They may hold the user's data: keep off in production.
+    content: bool = False
+
+
 class Limits(Section):
     model_calls: int = Field(default=12, ge=1)
     tool_calls: int = Field(default=20, ge=1)
@@ -68,6 +75,7 @@ class Config(Section):
     limits: Limits = Limits()
     storage: Storage = Storage()
     audit: Audit = Audit()
+    trace: Trace = Trace()
     # Development only: run a package that has not passed pnp-approve.
     allow_unapproved: bool = False
 
@@ -86,6 +94,8 @@ def load_config(path: str | Path | None = None) -> Config:
         config.storage.path = (path.parent / config.storage.path).resolve()
     if config.audit.path:
         config.audit.path = (path.parent / config.audit.path).resolve()
+    if config.trace.path:
+        config.trace.path = (path.parent / config.trace.path).resolve()
     config.model.name = os.environ.get("OPENAI_MODEL") or config.model.name
     config.model.base_url = os.environ.get("OPENAI_BASE_URL") or config.model.base_url
     if not config.model.name:

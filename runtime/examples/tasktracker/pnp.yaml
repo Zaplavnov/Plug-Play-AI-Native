@@ -30,3 +30,7 @@ limits:
 #   path: threads.db
 # audit:
 #   path: audit.jsonl
+
+# Uncomment to record every model and tool call with timing and token usage (see pnp-trace).
+# trace:
+#   path: trace.jsonl

@@ -116,3 +116,25 @@ def test_conversation_survives_restart_and_actions_are_audited(package, tmp_path
     assert record["operation"] == "complete_task_if_subtasks_done" and record["status"] == "completed"
     assert record["requests"] == ["GET /api/tasks/7 -> 200", "POST /api/tasks/7/complete -> 200"]
     assert "alice" not in json.dumps(record["requests"])
+
+
+def test_trace_records_model_and_tool_calls_without_texts(package, tmp_path):
+    from pnp_runtime.trace import summarize
+
+    app = FakeApp({"id": 7, "title": "секретный план"})
+    model = ScriptedModel(responses=[call("show_project_board", project_id=1), AIMessage(content="готово")])
+    settings = Settings(package, "http://app.test", model, transport=httpx.MockTransport(app),
+                        trace_path=tmp_path / "trace.jsonl")
+    post(TestClient(create_app(settings)), "r1")
+
+    text = (tmp_path / "trace.jsonl").read_text(encoding="utf-8")
+    records = [json.loads(line) for line in text.splitlines()]
+    assert [record["kind"] for record in records] == ["model", "tool", "model"]
+    assert records[0]["tool_calls"] == ["show_project_board"] and records[0]["thread"] == "t1"
+    assert records[1]["name"] == "show_project_board" and records[1]["status"] == "http_error"
+    assert all(record["seconds"] >= 0 for record in records)
+    assert "секретный" not in text and MESSAGES[0]["content"] not in text
+
+    summary = summarize(tmp_path / "trace.jsonl")
+    assert summary["model_calls"] == 2 and summary["tools"]["show_project_board"] == {
+        "calls": 1, "not_completed": 1, "seconds": records[1]["seconds"]}

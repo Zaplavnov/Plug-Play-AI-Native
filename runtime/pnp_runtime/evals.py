@@ -30,6 +30,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from .agent import build_agent
 from .config import Config, ConfigError, load_config, load_approved_package
 from .package import Package
+from .trace import TraceWriter
 
 REQUEST = re.compile(r"^(GET|POST|PATCH|PUT|DELETE) (/\S*)$")
 PLACEHOLDER = re.compile(r"\{([A-Za-z_][\w.]*)\}")
@@ -168,7 +169,11 @@ def run_trial(task: Task, package: Package, client: httpx.Client, model, config:
         app_name=config.application.name, app_description=config.application.description,
         max_model_calls=config.limits.model_calls, max_tool_calls=config.limits.tool_calls,
     )
-    thread = {"configurable": {"thread_id": str(uuid.uuid4())}}
+    thread = {"configurable": {"thread_id": f"{task.id}:{uuid.uuid4()}"}}
+    if config.trace.path:
+        thread["callbacks"] = [TraceWriter(
+            config.trace.path, thread=thread["configurable"]["thread_id"], content=config.trace.content
+        )]
     payload: Any = {"messages": [{"role": "user", "content": _fill(task.prompt, saved)}]}
     confirmations = 0
     started = time.monotonic()

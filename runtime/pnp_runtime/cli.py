@@ -8,6 +8,7 @@ import httpx
 from langgraph.types import Command
 
 from .agent import build_agent
+from .trace import TraceWriter
 from .config import ConfigError, load_config, load_approved_package
 
 
@@ -47,7 +48,10 @@ def main() -> int:
 
     from .model import make_model
 
-    config = {"configurable": {"thread_id": str(uuid.uuid4())}}
+    thread = str(uuid.uuid4())
+    config = {"configurable": {"thread_id": thread}}
+    if settings.trace.path:
+        config["callbacks"] = [TraceWriter(settings.trace.path, thread=thread, content=settings.trace.content)]
     with httpx.Client(base_url=settings.application.base_url, timeout=30) as client:
         agent = build_agent(
             package, client, make_model(settings.model.name, settings.model.base_url),

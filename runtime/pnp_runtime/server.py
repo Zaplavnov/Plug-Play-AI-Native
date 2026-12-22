@@ -27,6 +27,7 @@ from .agent import MAX_MODEL_CALLS, MAX_TOOL_CALLS, build_agent
 from .config import Config, ConfigError, Identity, load_config, load_approved_package
 from .executor import AGENT_HEADERS
 from .package import Package
+from .trace import TraceWriter
 
 FORWARDED_HEADERS = ("cookie", "authorization")
 
@@ -43,6 +44,8 @@ class Settings:
     identity: Identity | None = None
     storage_path: Path | None = None
     audit_path: Path | None = None
+    trace_path: Path | None = None
+    trace_content: bool = False
     # Test hook: a transport for the application API client.
     transport: httpx.BaseTransport | None = field(default=None, repr=False)
 
@@ -61,6 +64,8 @@ class Settings:
             identity=config.application.identity,
             storage_path=config.storage.path,
             audit_path=config.audit.path,
+            trace_path=config.trace.path,
+            trace_content=config.trace.content,
         )
 
 
@@ -161,6 +166,10 @@ def create_app(settings: Settings) -> FastAPI:
                     max_tool_calls=settings.max_tool_calls,
                     audit=audit_log.writer(user=user, thread=public_thread),
                 )
+                if settings.trace_path:
+                    graph = graph.with_config({"callbacks": [TraceWriter(
+                        settings.trace_path, thread=public_thread, user=user, content=settings.trace_content
+                    )]})
                 agent = LangGraphAgent(
                     name="assistant", graph=graph, emit_interrupt_outcome=True, emit_raw_events=False
                 )
