@@ -1,0 +1,5 @@
+package.approved.json
+threads.db*
+audit.jsonl
+report.json
+trace.jsonl

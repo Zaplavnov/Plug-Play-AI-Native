@@ -77,3 +77,30 @@ def test_runaway_loop_is_stopped(package):
         state = agent.invoke({"messages": [("user", "покажи доску")]}, CONFIG)
     assert len(app.requests) == 3
     assert state["messages"][-1].type == "ai" and not state["messages"][-1].tool_calls
+
+
+def test_credentials_in_api_responses_never_reach_the_model(package):
+    app = FakeApp({"id": 7, "title": "Демо", "subtasks": [], "owner": {"name": "Анна", "password": "$2a$10$hash", "apiKey": "k"},
+                   "sessions": [{"refreshToken": "r", "device": "phone"}]})
+    with client_for(app) as client:
+        tool = next(tool for tool in build_tools(package, client) if tool.name == "complete_task_if_subtasks_done")
+        text = tool.invoke({"task_id": 7})
+    assert "Анна" in text and "phone" in text
+    assert "$2a$10$hash" not in text and "refreshToken" not in text and "apiKey" not in text
+
+
+def test_assistant_can_learn_who_it_works_for(package):
+    def app(request):
+        assert request.headers["cookie"] == "sid=anna" and request.url.path == "/me"
+        return httpx.Response(200, json={"user": {"id": "u1", "username": "anna", "password": "$2a$hash"}})
+
+    model = ScriptedModel(responses=[call("current_user"), AIMessage(content="Вы anna")])
+    with client_for(app, headers={"cookie": "sid=anna"}) as client:
+        agent = build_agent(package, client, model, identity_request="GET /me")
+        state = agent.invoke({"messages": [("user", "кто я?")]}, CONFIG)
+    answer = next(message.content for message in state["messages"] if message.type == "tool")
+    assert '"username": "anna"' in answer and "hash" not in answer
+    # Without an identity request the assistant has no such tool.
+    with client_for(app) as client:
+        names = [tool.name for tool in build_agent(package, client, model).nodes["tools"].bound.tools_by_name.values()]
+    assert "current_user" not in names

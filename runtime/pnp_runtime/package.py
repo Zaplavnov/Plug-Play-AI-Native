@@ -19,7 +19,7 @@ class Record(BaseModel):
 Name = Annotated[str, Field(pattern=r"^[a-zA-Z][a-zA-Z0-9_]*$")]
 Route = Annotated[
     str,
-    Field(pattern=r"^/(?:[A-Za-z0-9_-]+|:[A-Za-z][A-Za-z0-9_]*)(?:/(?:[A-Za-z0-9_-]+|:[A-Za-z][A-Za-z0-9_]*))*$"),
+    Field(pattern=r"^/(?:[A-Za-z0-9_.-]+|:[A-Za-z][A-Za-z0-9_]*)(?:/(?:[A-Za-z0-9_.-]+|:[A-Za-z][A-Za-z0-9_]*))*/?$"),
 ]
 Method = Literal["GET", "POST", "PUT", "PATCH", "DELETE"]
 
@@ -38,7 +38,8 @@ class InputValue(Record):
 
 class Constant(Record):
     kind: Literal["constant"]
-    value: str | int | bool | list[str]
+    # null clears a field.
+    value: str | int | bool | list[str] | None
 
 
 class ResponseField(Record):

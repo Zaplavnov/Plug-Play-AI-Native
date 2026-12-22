@@ -43,11 +43,20 @@ class Strict(BaseModel):
 class AppProcess(Strict):
     """How to start the application with a clean state for one trial."""
 
-    # ``{port}`` and ``{workdir}`` (an empty temporary directory) are substituted.
+    # ``{port}``, ``{workdir}`` (an empty temporary directory) and ``{appdir}`` (--app-dir) are substituted.
     command: list[str]
     env: dict[str, str] = {}
+    # Where to start it, --app-dir by default. ``{workdir}`` suits an application that keeps
+    # its data in the current directory.
+    cwd: str | None = None
     ready: str = "/"
     startup_seconds: float = 20
+    # Requests sent before every trial, ahead of the task's own setup: reset data, sign in.
+    # The client keeps cookies, so the agent, the setup and the checks act as the signed-in user.
+    setup: list["Setup"] = []
+    # A dotenv file of the application, relative to --app-dir; its values are ``{env.NAME}`` in
+    # requests, so that a seed password does not have to be copied into the suite.
+    env_file: str | None = None
 
 
 class Setup(Strict):
@@ -81,6 +90,18 @@ class Task(Strict):
 class Suite(Strict):
     app: AppProcess
     tasks: list[Task] = Field(min_length=1)
+
+
+AppProcess.model_rebuild()
+
+
+def read_env_file(path: Path) -> dict[str, str]:
+    values = {}
+    for line in path.read_text(encoding="utf-8").splitlines():
+        name, separator, value = line.strip().partition("=")
+        if separator and name and not name.startswith("#"):
+            values[name.strip()] = value.strip().strip("'\"")
+    return values
 
 
 class EvalError(RuntimeError):
@@ -154,10 +175,13 @@ def _check(client: httpx.Client, check: Check, saved: dict[str, Any]) -> list[st
     return failures
 
 
-def run_trial(task: Task, package: Package, client: httpx.Client, model, config: Config) -> dict:
+def run_trial(
+    task: Task, package: Package, client: httpx.Client, model, config: Config,
+    *, before: list[Setup] = (), env: dict[str, str] | None = None,
+) -> dict:
     """One attempt at one task against an application that is already running and clean."""
-    saved: dict[str, Any] = {}
-    for step in task.setup:
+    saved: dict[str, Any] = {"env": env or {}}
+    for step in [*before, *task.setup]:
         reply = _send(client, step.request, step.body, saved)
         if reply.status_code >= 400:
             raise EvalError(f"setup of {task.id} failed: {step.request} -> HTTP {reply.status_code}")
@@ -168,6 +192,7 @@ def run_trial(task: Task, package: Package, client: httpx.Client, model, config:
         package, client, model,
         app_name=config.application.name, app_description=config.application.description,
         max_model_calls=config.limits.model_calls, max_tool_calls=config.limits.tool_calls,
+        identity_request=config.application.identity.request if config.application.identity else None,
     )
     thread = {"configurable": {"thread_id": f"{task.id}:{uuid.uuid4()}"}}
     if config.trace.path:
@@ -214,39 +239,58 @@ def run_trial(task: Task, package: Package, client: httpx.Client, model, config:
     }
 
 
-@contextmanager
-def app_process(app: AppProcess, cwd: Path) -> Iterator[httpx.Client]:
-    """The application started from ``cwd`` on a free port with an empty working directory."""
+def _start(app: AppProcess, cwd: Path, workdir: str) -> tuple[subprocess.Popen, int]:
+    """Start the application on a free port and wait until it answers."""
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", 0))
         port = probe.getsockname()[1]
+    values = {"port": str(port), "workdir": workdir, "appdir": str(Path(cwd).resolve())}
+    process = subprocess.Popen(
+        [part.format(**values) for part in app.command],
+        cwd=app.cwd.format(**values) if app.cwd else cwd,
+        env={**os.environ, **{name: value.format(**values) for name, value in app.env.items()}},
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+    )
+    deadline = time.monotonic() + app.startup_seconds
+    while process.poll() is None and time.monotonic() < deadline:
+        try:
+            if httpx.get(f"http://127.0.0.1:{port}{app.ready}", timeout=5).status_code < 500:
+                return process, port
+        except httpx.TransportError:
+            pass
+        time.sleep(0.1)
+    _stop(process)
+    raise EvalError(f"the application did not start: {' '.join(app.command)}")
+
+
+def _stop(process: subprocess.Popen) -> None:
+    process.terminate()
+    try:
+        process.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        process.kill()
+
+
+@contextmanager
+def app_process(app: AppProcess, cwd: Path, attempts: int = 3) -> Iterator[httpx.Client]:
+    """The application started from ``cwd`` on a free port with an empty working directory.
+
+    A start can fail for reasons unrelated to the agent (the port was taken in between, a slow
+    machine), so it is retried before the whole evaluation is given up.
+    """
     with tempfile.TemporaryDirectory(prefix="pnp-eval-") as workdir:
-        values = {"port": str(port), "workdir": workdir}
-        process = subprocess.Popen(
-            [part.format(**values) for part in app.command],
-            cwd=cwd,
-            env={**os.environ, **{name: value.format(**values) for name, value in app.env.items()}},
-            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-        )
+        for attempt in range(attempts):
+            try:
+                process, port = _start(app, cwd, workdir)
+                break
+            except EvalError:
+                if attempt == attempts - 1:
+                    raise
         try:
             with httpx.Client(base_url=f"http://127.0.0.1:{port}", timeout=30) as client:
-                deadline = time.monotonic() + app.startup_seconds
-                while True:
-                    try:
-                        if client.get(app.ready).status_code < 500:
-                            break
-                    except httpx.TransportError:
-                        pass
-                    if process.poll() is not None or time.monotonic() > deadline:
-                        raise EvalError(f"the application did not start: {' '.join(app.command)}")
-                    time.sleep(0.1)
                 yield client
         finally:
-            process.terminate()
-            try:
-                process.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                process.kill()
+            _stop(process)
 
 
 def summarize(results: dict[str, list[dict]], trials: int) -> dict:
@@ -278,6 +322,7 @@ def run_suite(
     trials: int = 1,
     only: set[str] | None = None,
     progress: Callable[[str], None] = lambda line: None,
+    env: dict[str, str] | None = None,
 ) -> dict:
     """``environment()`` is a context manager yielding a client of a clean application."""
     results: dict[str, list[dict]] = {}
@@ -286,7 +331,7 @@ def run_suite(
             continue
         for attempt in range(1, trials + 1):
             with environment() as client:
-                outcome = run_trial(task, package, client, model, config)
+                outcome = run_trial(task, package, client, model, config, before=suite.app.setup, env=env)
             results.setdefault(task.id, []).append(outcome)
             mark = "pass" if outcome["passed"] else "FAIL"
             progress(f"{mark}  {task.id} [{attempt}/{trials}]  {'; '.join(outcome['failures'])}")
@@ -315,6 +360,7 @@ def main() -> int:
             suite, package, config, make_model(config.model.name, config.model.base_url),
             lambda: app_process(suite.app, args.app_dir),
             trials=args.trials, only=set(args.task or []) or None,
+            env=read_env_file(args.app_dir / suite.app.env_file) if suite.app.env_file else None,
             progress=lambda line: print(line, file=sys.stderr),
         )
     except (ConfigError, EvalError, OSError, ValidationError, yaml.YAMLError) as error:

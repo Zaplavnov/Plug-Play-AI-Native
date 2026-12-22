@@ -119,8 +119,8 @@ SCENARIO = {"id": "complete_task_when_ready", "title": "Завершить за�
 
 def test_proposals_become_a_catalog_built_from_surveyed_actions(surveyed):
     unknown = {**SCENARIO, "uses": ["get_task", "archive_task"]}
-    client = Script({"capabilities": [unknown], "coverage_notes": []},
-                    {"capabilities": [SCENARIO], "coverage_notes": ["Удаление не предложено."]})
+    client = Script({"capabilities": [unknown], "coverage_notes": [], "current_user": None},
+                    {"capabilities": [SCENARIO], "coverage_notes": ["Удаление не предложено."], "current_user": None})
     catalog = propose(client, "m", surveyed)
     capability = catalog["capabilities"][0]
     assert "unknown atomic actions ['archive_task']" in client.requests[1][-1]["content"]
@@ -144,7 +144,7 @@ def operation(inputs):
 
 
 def test_generation_keeps_approved_inputs_and_writes_runtime_config(surveyed):
-    catalog = propose(Script({"capabilities": [SCENARIO], "coverage_notes": []}), "m", surveyed)
+    catalog = propose(Script({"capabilities": [SCENARIO], "coverage_notes": [], "current_user": None}), "m", surveyed)
     renamed = operation({"id": {"type": "integer", "description": "Задача."}})
     renamed["operations"][0]["steps"][0]["path_params"]["id"]["name"] = "id"
     renamed["operations"][0]["steps"][1]["path_params"]["id"]["name"] = "id"
@@ -164,7 +164,7 @@ def test_generation_supports_optional_inputs_and_query(surveyed):
               "inputs": [{"name": "task_id", "type": "integer", "description": "Задача.", "required": True},
                          {"name": "fields", "type": "string", "description": "Какие поля вернуть.", "required": False}],
               "behavior": "Читает задачу; fields уходит в query.", "value": "Быстрый просмотр.", "uncertainty": []}
-    catalog = propose(Script({"capabilities": [search], "coverage_notes": []}), "m", surveyed)
+    catalog = propose(Script({"capabilities": [search], "coverage_notes": [], "current_user": None}), "m", surveyed)
     reply = {"operations": [{"capability_id": "find_task", "inputs": {
         "task_id": {"type": "integer", "description": "Задача."},
         "fields": {"type": "string", "description": "Какие поля вернуть.", "required": False}},
@@ -174,3 +174,61 @@ def test_generation_supports_optional_inputs_and_query(surveyed):
     assert set(published.input_schema["properties"]) == {"task_id", "fields"}
     assert "required" not in published.input_schema["properties"]["fields"]
     assert published.steps[0].query["fields"].name == "fields"
+
+
+def test_survey_accepts_routes_of_a_mounted_router(tmp_path):
+    def git(*args):
+        subprocess.run(["git", "-C", str(tmp_path), *args], check=True, capture_output=True)
+
+    git("init", "-q")
+    (tmp_path / "users.ts").write_text(
+        'router.get("/search", find);\nrouter.get("/", list);\n\n\n\n\n\n@router.get("/{user_id}")\n', encoding="utf-8")
+    git("add", ".")
+    git("-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-qm", "init")
+    mounted = Snapshot(tmp_path, "HEAD")
+    routes = [{"method": "GET", "path": "/users/search", "file": "users.ts", "line": 1},
+              {"method": "GET", "path": "/users", "file": "users.ts", "line": 2},
+              {"method": "GET", "path": "/users/{user_id}", "file": "users.ts", "line": 8}]
+    one = action("get_user", "GET", "/users/:user_id", "read", (1, 2))
+    one["parameters"] = [{**TASK_ID, "name": "user_id"}]
+    search = {**action("search_users", "GET", "/users/search", "read", (1, 2)), "parameters": []}
+    listing = {**action("list_users", "GET", "/users", "read", (1, 2)), "parameters": []}
+    for item in (search, listing, one):
+        item["evidence"][0]["path"] = "users.ts"
+    client = Script({"app": APP, "routes": routes}, ("read", {"path": "users.ts", "start": 1, "end": 2}),
+                    {"actions": [search, listing, one]})
+    assert len(survey(client, "m", mounted, workers=1)["actions"]) == 3
+
+
+def test_generation_rejects_an_update_that_sends_nothing_and_allows_clearing(surveyed):
+    patch = {**action("update_task", "PATCH", "/api/tasks/:id", "write")}
+    patch["evidence"][0]["excerpt"] = "app.patch('/api/tasks/:id')"
+    surveyed["actions"].append(patch)
+    clear = {"id": "clear_task_note", "title": "Очистить заметку", "kind": "atomic", "uses": ["update_task"],
+             "inputs": [{"name": "task_id", "type": "integer", "description": "Задача.", "required": True}],
+             "behavior": "Отправляет note: null.", "value": "Убрать лишнее.", "uncertainty": []}
+    catalog = propose(Script({"capabilities": [clear], "coverage_notes": [], "current_user": None}), "m", surveyed)
+
+    def reply(body):
+        return {"operations": [{"capability_id": "clear_task_note",
+                                "inputs": {"task_id": {"type": "integer", "description": "Задача."}},
+                                "steps": [{**step("update", "PATCH", "/api/tasks/:id"), "body": body}]}]}
+
+    client = Script(reply(None), reply({"note": {"kind": "constant", "value": None}}))
+    published = generate(client, "m", catalog, workers=1).operations[0]
+    assert "must send a body" in client.requests[1][-1]["content"]
+    assert published.steps[0].body["note"].value is None
+
+
+def test_proposals_name_the_who_am_i_request_and_the_config_carries_it(surveyed):
+    me = {**action("get_me", "GET", "/api/me", "read"), "parameters": []}
+    me["evidence"][0]["excerpt"] = "app.get('/api/me')"
+    surveyed["actions"].append(me)
+    wrong = {"capabilities": [SCENARIO], "coverage_notes": [], "current_user": {"action": "get_task", "field": "id"}}
+    right = {**wrong, "current_user": {"action": "get_me", "field": "user.id"}}
+    client = Script(wrong, right)
+    catalog = propose(client, "m", surveyed)
+    assert "GET action without parameters" in client.requests[1][-1]["content"]
+    assert catalog["app"]["identity"] == {"request": "GET /api/me", "field": "user.id"}
+    config = runtime_config(catalog, base_url="http://app", package="package.approved.json", model="m")
+    assert 'identity:\n    request: "GET /api/me"\n    field: "user.id"' in config

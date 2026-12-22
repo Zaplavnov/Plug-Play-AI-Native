@@ -84,8 +84,9 @@ Use the tools to find out what the application is for and where its HTTP API is 
 Return one JSON object with no prose:
 - app: the product's name, a 1-3 sentence description for an end user, its main domain concepts
   and how requests are authenticated;
-- routes: EVERY HTTP API route with method, path exactly as declared (keep :param placeholders),
-  the file and the line where it is declared.
+- routes: EVERY HTTP API route with method, the full path a client calls (include the prefix a router
+  is mounted under; write path parameters as :name whatever the framework's own syntax is),
+  the file and the line where the handler is declared.
 Skip static files, health checks, telemetry and server-sent event streams. Do not invent routes.
 Use Russian for human-readable fields. Schema:
 """
@@ -109,6 +110,8 @@ def check_overview(snapshot, text):
     overview = Overview.model_validate_json(text)
     seen = set()
     for route in overview.routes:
+        # One spelling of path parameters downstream, whatever the framework uses: {id}, <int:id>, :id.
+        route.path = re.sub(r"\{(\w+)(?::\w+)?\}|<(?:\w+:)?(\w+)>", lambda m: ":" + (m[1] or m[2]), route.path)
         if (route.method, route.path) in seen:
             raise ValueError(f"duplicate route {route.method} {route.path}")
         seen.add((route.method, route.path))
@@ -116,8 +119,11 @@ def check_overview(snapshot, text):
             raise ValueError(f"{route.method} {route.path}: no such file {route.file}")
         lines = snapshot.lines(route.file)
         nearby = "\n".join(lines[max(route.line - 4, 0):route.line + 3])
-        literal = max(re.split(r":[A-Za-z_]\w*", route.path), key=len).strip("/")
-        if literal and literal not in nearby:
+        # A router mounted under a prefix declares only the tail of the path: the last literal
+        # segment must be next to the line, unless the declared tail is just "", "/" or one parameter.
+        literals = [segment for segment in route.path.split("/") if segment and not segment.startswith(":")]
+        bare_tail = re.search(r"""["'`]/?(?::\w+|\{\w+(?::\w+)?\}|<(?:\w+:)?\w+>)?/?["'`]""", nearby)
+        if literals and literals[-1] not in nearby and not bare_tail:
             raise ValueError(f"{route.method} {route.path}: not declared near {route.file}:{route.line}")
     return overview
 

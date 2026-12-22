@@ -165,6 +165,7 @@ def create_app(settings: Settings) -> FastAPI:
                     max_model_calls=settings.max_model_calls,
                     max_tool_calls=settings.max_tool_calls,
                     audit=audit_log.writer(user=user, thread=public_thread),
+                    identity_request=settings.identity.request if settings.identity else None,
                 )
                 if settings.trace_path:
                     graph = graph.with_config({"callbacks": [TraceWriter(

@@ -60,3 +60,14 @@ def test_route_parameter_cannot_be_optional(generated):
     data["inputSchema"]["required"] = []
     with pytest.raises(ValueError, match="route parameter needs a required input"):
         Operation.model_validate(data)
+
+
+def test_route_keeps_a_trailing_slash_and_dots():
+    """FastAPI routers declare "/items/": dropping the slash would turn a request into a redirect."""
+    from pnp_runtime.package import Step
+
+    for path in ("/items/", "/api/v1.2/items/:id/"):
+        params = {"id": {"kind": "input", "name": "id"}} if ":id" in path else {}
+        step = Step.model_validate({"id": "s", "method": "GET", "path": path, "path_params": params,
+                                    "body": None, "only_if_all_true": None})
+        assert step.path == path

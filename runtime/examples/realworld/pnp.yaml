@@ -1,0 +1,30 @@
+# Runtime configuration for the Cypress Real World App example.
+# application (including identity) and model were written by the workflow
+# (integration/generate.py --config-output); the workflow found the "who am I" request itself.
+application:
+  name: "Cypress Real World App"
+  description: "Демонстрационное платёжное приложение для отправки денег и запросов платежей между пользователями. Позволяет управлять банковскими счетами и контактами, просматривать ленту транзакций, оставлять комментарии и отметки «нравится», получать уведомления; также служит примером тестирования с Cypress."
+  base_url: "http://127.0.0.1:3001"
+  # Who the forwarded credentials belong to: conversations are kept per user.
+  identity:
+    request: "GET /checkAuth"
+    field: "user.id"
+
+# Built by hand:
+#   pnp-approve package package.json approval.yaml --catalog catalog.json -o package.approved.json
+package: package.approved.json
+
+model:
+  # Any model of an OpenAI-compatible API; OPENAI_MODEL and OPENAI_BASE_URL override.
+  name: gpt-6.1-sol
+
+server:
+  host: 127.0.0.1
+  port: 8717
+
+storage:
+  path: threads.db
+audit:
+  path: audit.jsonl
+trace:
+  path: trace.jsonl

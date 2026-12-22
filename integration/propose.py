@@ -41,8 +41,17 @@ class Proposal(Record):
     uncertainty: list[str]
 
 
+class CurrentUser(Record):
+    # A read action without parameters that returns the signed-in user themself.
+    action: str
+    # Path of a stable user identifier in its JSON response, e.g. ``id`` or ``user.id``.
+    field: str = Field(pattern=r"^[A-Za-z_]\w*(\.[A-Za-z_]\w*)*$")
+
+
 class Proposals(Record):
     capabilities: list[Proposal] = Field(min_length=1, max_length=32)
+    # How the runtime learns whose session it acts with; null when the API has no users.
+    current_user: CurrentUser | None
     # Useful things that cannot be offered yet, and why.
     coverage_notes: list[str]
 
@@ -69,6 +78,12 @@ Each capability will be compiled into a fixed sequence of HTTP requests, so resp
 - a write may be guarded by "every item of an earlier response's array has a true boolean field";
 - at most 6 requests, no loops, no branching, no arithmetic.
 Do not propose administrative or destructive bulk actions unless they are clearly an everyday user need.
+Never propose signing in, signing out, registration, password or token handling, or test and debug
+endpoints: the user is already signed in to the application and the assistant acts with their session.
+If requests are tied to a user, fill current_user: the atomic action (GET, no parameters) that returns
+the signed-in user themself and the path of a stable user id in its JSON response. The runtime calls it
+with the user's own session to tell users apart and to let the assistant learn who it works for, so do
+not propose that action as a capability. Use null when the API has no users.
 `uses` lists atomic action ids in execution order. `behavior` says which input goes where, what is read
 from earlier responses and what the user should be warned about. Put what you could not offer and why
 into coverage_notes. Use Russian for human-readable fields.
@@ -118,8 +133,14 @@ def to_catalog(survey, proposals, model):
             "uncertainty": proposal.uncertainty + [note for action in used for note in action["uncertainty"]],
             "evidence": evidence[:6],
         })
+    app = dict(survey["app"])
+    if proposals.current_user:
+        action = actions.get(proposals.current_user.action)
+        if not action or action["method"] != "GET" or action["parameters"]:
+            raise ValueError("current_user.action must be a surveyed GET action without parameters")
+        app["identity"] = {"request": f"GET {action['path']}", "field": proposals.current_user.field}
     return {
-        "model": model, "schema_version": 1, "commit": survey["commit"], "app": survey["app"],
+        "model": model, "schema_version": 1, "commit": survey["commit"], "app": app,
         "capabilities": capabilities, "coverage_notes": proposals.coverage_notes,
     }
 

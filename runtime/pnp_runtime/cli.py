@@ -57,6 +57,7 @@ def main() -> int:
             package, client, make_model(settings.model.name, settings.model.base_url),
             app_name=settings.application.name, app_description=settings.application.description,
             max_model_calls=settings.limits.model_calls, max_tool_calls=settings.limits.tool_calls,
+            identity_request=settings.application.identity.request if settings.application.identity else None,
         )
         print(f"Инструменты: {', '.join(op.capability_id for op in package.operations)}")
         print("Пустая строка или Ctrl-D — выход.")

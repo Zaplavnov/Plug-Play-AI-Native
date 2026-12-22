@@ -1,15 +1,27 @@
 """Turn integration package operations into tools an agent can call."""
 
 import json
+import re
 from collections.abc import Callable
 
 import httpx
 from langchain_core.tools import BaseTool, StructuredTool
 
-from .executor import OperationError, run_operation
+from .executor import AGENT_HEADERS, OperationError, error_code, run_operation
 from .package import Operation, Package
 
 MAX_RESULT_CHARS = 20_000
+# Fields of an application response the model must never see, whatever the API returns.
+SECRET_FIELD = re.compile(r"pass(word|wd)?$|secret|token|api_?key|hash$", re.IGNORECASE)
+
+
+def redact(value):
+    """Drop credentials an API response may carry (password hashes, tokens) at any depth."""
+    if isinstance(value, dict):
+        return {key: redact(item) for key, item in value.items() if not SECRET_FIELD.search(key)}
+    if isinstance(value, list):
+        return [redact(item) for item in value]
+    return value
 
 
 def describe(operation: Operation) -> str:
@@ -37,7 +49,7 @@ def _make_tool(operation: Operation, client: httpx.Client, audit: Callable[[dict
                 "error": outcome.get("error"),
                 "requests": [f"{item['method']} {item['path']} -> {item['http_status']}" for item in trace],
             })
-        text = json.dumps(outcome, ensure_ascii=False)
+        text = json.dumps(redact(outcome), ensure_ascii=False)
         if len(text) > MAX_RESULT_CHARS:
             text = text[:MAX_RESULT_CHARS] + "… [результат обрезан]"
         return text
@@ -47,6 +59,34 @@ def _make_tool(operation: Operation, client: httpx.Client, audit: Callable[[dict
         name=operation.capability_id,
         description=describe(operation),
         args_schema=operation.input_schema,
+    )
+
+
+CURRENT_USER = "current_user"
+
+
+def current_user_tool(request: str, client: httpx.Client) -> BaseTool:
+    """Who the assistant acts for: the application's own answer to the user's credentials."""
+    path = request.split(" ", 1)[1]
+
+    def call() -> str:
+        try:
+            reply = client.get(path, headers=AGENT_HEADERS)
+        except httpx.HTTPError as error:
+            return json.dumps({"status": "network_error", "error": "TEMPORARY_FAILURE", "message": str(error)})
+        if reply.status_code >= 400:
+            return json.dumps({"status": "http_error", "error": error_code(reply.status_code)})
+        try:
+            data = reply.json()
+        except ValueError:
+            data = None
+        return json.dumps({"status": "ok", "result": redact(data)}, ensure_ascii=False)[:MAX_RESULT_CHARS]
+
+    return StructuredTool.from_function(
+        func=call,
+        name=CURRENT_USER,
+        description="Кто сейчас работает с приложением: данные текущего пользователя (идентификатор, имя, логин). "
+                    "Вызывай, когда действию нужен идентификатор или логин самого пользователя.",
     )
 
 

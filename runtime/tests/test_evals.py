@@ -89,3 +89,65 @@ def test_broken_setup_is_an_environment_error(package):
     broken = {"setup": [{"request": "GET /api/tasks/999"}], "prompt": "x", "checks": []}
     with pytest.raises(EvalError):
         run_suite(suite(**broken), package, CONFIG, solver(), clean_app)
+
+
+def test_suite_signs_in_before_every_trial(package):
+    """``app.setup`` runs ahead of the task; the client keeps the session for the agent and the checks."""
+    tracker = TinyTracker()
+    seen = []
+
+    def app(request):
+        if request.url.path == "/login":
+            import json
+
+            if json.loads(request.content) != {"username": "anna", "password": "seed-secret"}:
+                return httpx.Response(401, json={})
+            return httpx.Response(200, json={"user": {"id": "u1"}}, headers={"set-cookie": "sid=anna; Path=/"})
+        seen.append(request.headers.get("cookie"))
+        if request.headers.get("cookie") != "sid=anna":
+            return httpx.Response(401, json={})
+        return tracker(request)
+
+    @contextmanager
+    def environment():
+        with httpx.Client(base_url="http://app.test", transport=httpx.MockTransport(app)) as client:
+            yield client
+
+    signed_in = suite()
+    signed_in.app.setup = Suite.model_validate({
+        "app": {"command": ["unused"], "setup": [
+            {"request": "POST /login", "body": {"username": "anna", "password": "{env.SEED_PASSWORD}"}, "save": "me"}]},
+        "tasks": [{"id": "x", "prompt": "x"}],
+    }).app.setup
+    report = run_suite(signed_in, package, CONFIG, solver(), environment, env={"SEED_PASSWORD": "seed-secret"})
+    assert report["summary"]["pass_rate"] == 1 and seen and set(seen) == {"sid=anna"}
+    with pytest.raises(EvalError, match="setup of complete failed: POST /login"):
+        run_suite(signed_in, package, CONFIG, solver(), environment, env={"SEED_PASSWORD": "wrong"})
+
+
+def test_env_file_values_are_read_without_quotes(tmp_path):
+    from pnp_runtime.evals import read_env_file
+
+    (tmp_path / ".env").write_text("# comment\nSEED_PASSWORD='s3cret'\nPORT=3000\n\n", encoding="utf-8")
+    assert read_env_file(tmp_path / ".env") == {"SEED_PASSWORD": "s3cret", "PORT": "3000"}
+
+
+def test_application_can_start_in_the_clean_workdir(tmp_path):
+    """An application that keeps data in its current directory gets a fresh one per trial."""
+    import sys
+
+    from pnp_runtime.evals import AppProcess, app_process
+
+    (tmp_path / "serve.py").write_text(
+        "import http.server, os, sys\n"
+        "class H(http.server.BaseHTTPRequestHandler):\n"
+        "    def do_GET(self):\n"
+        "        body = os.getcwd().encode()\n"
+        "        self.send_response(200); self.send_header('content-length', str(len(body))); self.end_headers()\n"
+        "        self.wfile.write(body)\n"
+        "    def log_message(self, *args): pass\n"
+        "http.server.HTTPServer(('127.0.0.1', int(sys.argv[1])), H).serve_forever()\n", encoding="utf-8")
+    process = AppProcess(command=[sys.executable, "{appdir}/serve.py", "{port}"], cwd="{workdir}")
+    with app_process(process, tmp_path) as client:
+        started_in = client.get("/").text
+    assert "pnp-eval-" in started_in and str(tmp_path) not in started_in

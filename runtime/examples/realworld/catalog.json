@@ -1,0 +1,1255 @@
+{
+  "model": "gpt-6.1-sol",
+  "schema_version": 1,
+  "commit": "0729f68ac220f7cda4ad09c5693dba11d7c532c6",
+  "app": {
+    "name": "Cypress Real World App",
+    "description": "Демонстрационное платёжное приложение для отправки денег и запросов платежей между пользователями. Позволяет управлять банковскими счетами и контактами, просматривать ленту транзакций, оставлять комментарии и отметки «нравится», получать уведомления; также служит примером тестирования с Cypress.",
+    "concepts": [
+      {
+        "name": "Пользователь",
+        "meaning": "Участник приложения с учётной записью, профилем и балансом."
+      },
+      {
+        "name": "Контакт",
+        "meaning": "Связь пользователя с другим участником для переводов и просмотра активности."
+      },
+      {
+        "name": "Банковский счёт",
+        "meaning": "Привязанный к пользователю банковский счёт."
+      },
+      {
+        "name": "Транзакция",
+        "meaning": "Платёж или запрос денег между пользователями с суммой и статусом."
+      },
+      {
+        "name": "Банковский перевод",
+        "meaning": "Операция перемещения денег с участием банковского счёта."
+      },
+      {
+        "name": "Комментарий",
+        "meaning": "Текстовое сообщение к транзакции."
+      },
+      {
+        "name": "Отметка «нравится»",
+        "meaning": "Реакция пользователя на транзакцию."
+      },
+      {
+        "name": "Уведомление",
+        "meaning": "Сообщение пользователю о событиях приложения с признаком прочтения."
+      },
+      {
+        "name": "Тестовые данные",
+        "meaning": "Наборы сущностей для тестирования; API доступен в режимах разработки и тестирования."
+      }
+    ],
+    "authentication": "По умолчанию используется Passport Local: POST /login принимает имя пользователя и пароль, пароль проверяется через bcrypt, а последующие запросы используют серверную сессию с cookie connect.sid. Большинство маршрутов требуют аутентификации; регистрация, публичный профиль и чтение контактов не имеют локальной проверки сессии. В зависимости от конфигурации дополнительно подключается проверка JWT провайдеров Auth0, Okta, Amazon Cognito или Google через заголовок Authorization: Bearer. Маршруты /testData подключаются до проверок аутентификации и доступны только в режимах development и test.",
+    "identity": {
+      "request": "GET /checkAuth",
+      "field": "user.id"
+    }
+  },
+  "capabilities": [
+    {
+      "id": "list_transactions",
+      "title": "Посмотреть историю своих операций",
+      "kind": "atomic",
+      "effect": "read",
+      "bindings": [
+        {
+          "method": "GET",
+          "path": "/transactions",
+          "inputs": "Параметры: page (query, integer, необязателен): Номер страницы. Значение передаётся функции пагинации; значение по умолчанию и допустимые границы не установлены.; limit (query, integer, необязателен): Количество записей на странице, в записях. Значение по умолчанию и допустимые границы не установлены.; status (query, string, необязателен): Статус транзакции: pending, incomplete или complete. Нераспознанное значение санитайзер заменяет на undefined.; requestStatus (query, string, необязателен): Статус запроса платежа: pending, accepted или rejected. Нераспознанное значение санитайзер заменяет на undefined.; receiverId (query, string, необязателен): Идентификатор получателя для точного сопоставления. Пробелы по краям удаляются; shortid не проверяется.; senderId (query, string, необязателен): Идентификатор отправителя для точного сопоставления. Пробелы по краям удаляются; shortid не проверяется.; rangeStartTs (query, string, необязателен): Проверяется как строка с удалением пробелов. Несмотря на название, не используется как нижняя граница дат: доменный код ожидает dateRangeStart. Вместо этого остаётся полем точного сопоставления записи; единицы не определены.; rangeEndTs (query, string, необязателен): Проверяется как строка с удалением пробелов. Не используется как верхняя граница дат: доменный код ожидает dateRangeEnd. Остаётся полем точного сопоставления записи; единицы не определены.; dateRangeStart (query, string, необязателен): Нижняя граница createdAt, включительно. Доменный код преобразует строку через new Date; фильтр применяется при наличии обеих границ. Валидатор маршрута это поле не проверяет.; dateRangeEnd (query, string, необязателен): Верхняя граница createdAt, включительно. Доменный код преобразует строку через new Date; фильтр применяется при наличии обеих границ. Валидатор маршрута это поле не проверяет.; amountMin (query, number, необязателен): Нижняя граница суммы; проверяется числовая строка. Диапазон применяется только при двух ненулевых границах через lodash inRange. Единицы суммы не установлены.; amountMax (query, number, необязателен): Верхняя, не включаемая граница суммы при обычном возрастающем диапазоне; проверяется числовая строка. Нужны обе ненулевые границы. Единицы суммы не установлены.. Ответ: HTTP 200 с results — страницей расширенных транзакций — и pageData: page, limit, hasNextPages, totalPages. Элементы results содержат поля транзакции, включая id, uuid, source, amount, description, privacyLevel, receiverId, senderId, status, requestStatus и даты, а также receiverName, senderName, receiverAvatar, senderAvatar, likes, comments."
+        }
+      ],
+      "inputs": [
+        {
+          "name": "page",
+          "type": "integer",
+          "description": "Номер страницы.",
+          "required": false
+        },
+        {
+          "name": "limit",
+          "type": "integer",
+          "description": "Количество записей на странице.",
+          "required": false
+        },
+        {
+          "name": "status",
+          "type": "string",
+          "description": "Статус операции: pending, incomplete или complete.",
+          "required": false
+        },
+        {
+          "name": "request_status",
+          "type": "string",
+          "description": "Статус запроса: pending, accepted или rejected.",
+          "required": false
+        },
+        {
+          "name": "date_start",
+          "type": "string",
+          "description": "Начало интервала дат создания; действует вместе с концом интервала.",
+          "required": false
+        },
+        {
+          "name": "date_end",
+          "type": "string",
+          "description": "Конец интервала дат создания включительно.",
+          "required": false
+        },
+        {
+          "name": "amount_min",
+          "type": "string",
+          "description": "Числовая строка нижней границы суммы в единицах хранения API.",
+          "required": false
+        },
+        {
+          "name": "amount_max",
+          "type": "string",
+          "description": "Числовая строка верхней исключительной границы суммы.",
+          "required": false
+        }
+      ],
+      "behavior": "Передать page и limit в одноимённые query-параметры, status — в status, request_status — в requestStatus, date_start/date_end — в dateRangeStart/dateRangeEnd, amount_min/amount_max — в amountMin/amountMax. Показать results и pageData. Не передавать senderId и receiverId, чтобы не переопределять привязку выборки к текущему пользователю. Диапазон суммы действует только при обеих ненулевых границах.",
+      "value": "Помогает найти платежи и ожидающие запросы по статусу, периоду и сумме.",
+      "uncertainty": [
+        "Пределы и значения по умолчанию пагинации не установлены.",
+        "Единицы суммы для этого маршрута явно не подтверждены.",
+        "Значения по умолчанию, ограничения page/limit и поведение пагинации при некорректных значениях не установлены.",
+        "Не установлены единицы денежных сумм.",
+        "При некорректном или обратном диапазоне дат обработчик не задаёт отдельного ответа об ошибке.",
+        "Произвольные дополнительные query-поля также могут участвовать в точном сопоставлении; фиксированный закрытый перечень таких полей кодом не задан."
+      ],
+      "evidence": [
+        {
+          "path": "backend/transaction-routes.ts",
+          "start": 30,
+          "end": 59,
+          "excerpt": "router.get(\n  \"/\",\n  ensureAuthenticated,\n  validateMiddleware([\n    sanitizeTransactionStatus,\n    sanitizeRequestStatus,\n    ...isTransactionQSValidator,\n  ]),\n  (req, res) => {\n    /* istanbul ignore next */\n    const transactions = getTransactionsForUserForApi(req.user?.id!, req.query);\n\n    const { totalPages, data: paginatedItems } = getPaginatedItems(\n      req.query.page as unknown as number,\n      req.query.limit as unknown as number,\n      transactions\n    );\n\n    res.status(200);\n    res.json({\n      pageData: {\n        page: res.locals.paginate.page,\n        limit: res.locals.paginate.limit,\n        hasNextPages: res.locals.paginate.hasNextPages(totalPages),\n        totalPages,\n      },\n      results: paginatedItems,\n    });\n  }\n);"
+        },
+        {
+          "path": "backend/validators.ts",
+          "start": 53,
+          "end": 79,
+          "excerpt": "export const sanitizeTransactionStatus = sanitizeQuery(\"status\").customSanitizer((value) => {\n  /* istanbul ignore if*/\n  if (includes(value, TransactionStatusValues)) {\n    return value;\n  }\n  return;\n});\n\n// default request status to undefined if not provided\nexport const sanitizeRequestStatus = sanitizeQuery(\"requestStatus\").customSanitizer((value) => {\n  /* istanbul ignore if*/\n  if (includes(value, RequestStatusValues)) {\n    return value;\n  }\n  return;\n});\n\nexport const isTransactionQSValidator = [\n  query(\"status\").isIn(TransactionStatusValues).optional().trim(),\n  query(\"requestStatus\").optional({ checkFalsy: true }).isIn(RequestStatusValues).trim(),\n  query(\"receiverId\").optional({ checkFalsy: true }).isString().trim(),\n  query(\"senderId\").optional({ checkFalsy: true }).isString().trim(),\n  query(\"rangeStartTs\").optional({ checkFalsy: true }).isString().trim(),\n  query(\"rangeEndTs\").optional({ checkFalsy: true }).isString().trim(),\n  query(\"amountMax\").optional({ checkFalsy: true }).isNumeric().trim(),\n  query(\"amountMin\").optional({ checkFalsy: true }).isNumeric().trim(),\n];"
+        },
+        {
+          "path": "backend/database.ts",
+          "start": 374,
+          "end": 413,
+          "excerpt": "export const getAllTransactionsForUserByObj = curry((userId: string, query?: object) => {\n  const queryWithoutFilterFields = query && getQueryWithoutFilterFields(query);\n\n  const queryFields = queryWithoutFilterFields || query;\n\n  const userTransactions = flatMap(getTransactionsByObj)([\n    {\n      receiverId: userId,\n      ...queryFields,\n    },\n    {\n      senderId: userId,\n      ...queryFields,\n    },\n  ]);\n\n  if (query && (hasDateQueryFields(query) || hasAmountQueryFields(query))) {\n    const { dateRangeStart, dateRangeEnd } = getDateQueryFields(query);\n    const { amountMin, amountMax } = getAmountQueryFields(query);\n\n    return flow(\n      transactionsWithinDateRange(dateRangeStart!, dateRangeEnd!),\n      transactionsWithinAmountRange(amountMin!, amountMax!)\n    )(userTransactions);\n  }\n  return userTransactions;\n});\n\nexport const transactionsWithinAmountRange = curry(\n  (amountMin: number, amountMax: number, transactions: Transaction[]) => {\n    if (!amountMin || !amountMax) {\n      return transactions;\n    }\n\n    return filter(\n      (transaction: Transaction) => inRange(amountMin, amountMax, transaction.amount),\n      transactions\n    );\n  }\n);"
+        }
+      ]
+    },
+    {
+      "id": "get_transaction",
+      "title": "Открыть подробности операции",
+      "kind": "atomic",
+      "effect": "read",
+      "bindings": [
+        {
+          "method": "GET",
+          "path": "/transactions/:transactionId",
+          "inputs": "Параметры: transactionId (path, string, обязателен): Идентификатор транзакции; проверяется функцией shortid.isValid.. Ответ: HTTP 200: {transaction: {...}}. Объект содержит поля сохранённой транзакции, включая id, uuid, source, amount в центах USD, description, privacyLevel, senderId, receiverId, status, requestStatus при наличии и даты; дополнительно receiverName, senderName, receiverAvatar, senderAvatar, likes и comments."
+        }
+      ],
+      "inputs": [
+        {
+          "name": "transaction_id",
+          "type": "string",
+          "description": "Идентификатор доступной пользователю транзакции.",
+          "required": true
+        }
+      ],
+      "behavior": "Подставить transaction_id в transactionId пути. Показать transaction: участников, сумму в центах USD, описание, статусы, видимость, комментарии и отметки. Использовать для операций, к которым пользователь имеет законный доступ; наличие идентификатора само по себе не подтверждает права.",
+      "value": "Даёт полную картину конкретного платежа или запроса.",
+      "uncertainty": [
+        "Ответ при отсутствии операции не определён.",
+        "API не проверяет участие пользователя и приватность операции.",
+        "Явный ответ 404 для отсутствующей транзакции не предусмотрен в прочитанном коде; точный итоговый ответ при отсутствии записи не установлен.",
+        "Точный HTTP-формат ошибок проверки идентификатора и аутентификации не установлен."
+      ],
+      "evidence": [
+        {
+          "path": "backend/transaction-routes.ts",
+          "start": 156,
+          "end": 168,
+          "excerpt": "router.get(\n  \"/:transactionId\",\n  ensureAuthenticated,\n  validateMiddleware([shortIdValidation(\"transactionId\")]),\n  (req, res) => {\n    const { transactionId } = req.params;\n\n    const transaction = getTransactionByIdForApi(transactionId);\n\n    res.status(200);\n    res.json({ transaction });\n  }\n);"
+        },
+        {
+          "path": "backend/database.ts",
+          "start": 329,
+          "end": 362,
+          "excerpt": "export const getTransactionBy = (key: string, value: any) => getBy(TRANSACTION_TABLE, key, value);\n\nexport const getTransactionById = (id: string) => getTransactionBy(\"id\", id);\n\nexport const getTransactionsByObj = (query: object) => getAllByObj(TRANSACTION_TABLE, query);\n\nexport const getTransactionByIdForApi = (id: string) =>\n  formatTransactionForApiResponse(getTransactionBy(\"id\", id));\n\nexport const getTransactionsForUserForApi = (userId: string, query?: object) =>\n  flow(getTransactionsForUserByObj(userId), formatTransactionsForApiResponse)(query);\n\nexport const getFullNameForUser = (userId: User[\"id\"]) => flow(getUserById, formatFullName)(userId);\n\nexport const formatTransactionForApiResponse = (\n  transaction: Transaction\n): TransactionResponseItem => {\n  const receiver = getUserById(transaction.receiverId);\n  const sender = getUserById(transaction.senderId);\n\n  const receiverName = getFullNameForUser(transaction.receiverId);\n  const senderName = getFullNameForUser(transaction.senderId);\n  const likes = getLikesByTransactionId(transaction.id);\n  const comments = getCommentsByTransactionId(transaction.id);\n\n  return {\n    receiverName,\n    senderName,\n    receiverAvatar: receiver.avatar,\n    senderAvatar: sender.avatar,\n    likes,\n    comments,\n    ...transaction,\n  };"
+        },
+        {
+          "path": "backend/validators.ts",
+          "start": 18,
+          "end": 20,
+          "excerpt": "const isShortId = (value: string) => isValid(value);\n\nexport const shortIdValidation = (key: string) => check(key).custom(isShortId);"
+        }
+      ]
+    },
+    {
+      "id": "search_users",
+      "title": "Найти получателя или контакт",
+      "kind": "atomic",
+      "effect": "read",
+      "bindings": [
+        {
+          "method": "GET",
+          "path": "/users/search",
+          "inputs": "Параметры: q (query, string, обязателен): Поисковый запрос. Проверяется наличие, но не строковый тип и не непустота. Перед поиском удаляются все символы, кроме латинских букв A–Z, a–z и цифр 0–9. Единиц измерения и перечисления допустимых значений нет.. Ответ: 200: results — массив найденных записей пользователей без явного ограничения полей, включая отсутствие явного удаления password."
+        }
+      ],
+      "inputs": [
+        {
+          "name": "query",
+          "type": "string",
+          "description": "Имя, логин, электронная почта или телефон участника.",
+          "required": true
+        }
+      ],
+      "behavior": "Передать query в query-параметр q. Показать идентификаторы и необходимые профильные сведения найденных участников, не раскрывая поле password и технические секреты. Предупредить, что поиск удаляет все символы, кроме латинских букв и цифр.",
+      "value": "Позволяет выбрать нужного участника перед переводом или добавлением в контакты.",
+      "uncertainty": [
+        "Ранжирование и результат после удаления всех символов запроса не установлены.",
+        "Точные правила ранжирования и результат для пустого после очистки запроса зависят от настроек по умолчанию и версии Fuse."
+      ],
+      "evidence": [
+        {
+          "path": "backend/user-routes.ts",
+          "start": 32,
+          "end": 39,
+          "excerpt": "router.get(\"/search\", ensureAuthenticated, validateMiddleware([searchValidation]), (req, res) => {\n  const { q } = req.query;\n\n  /* istanbul ignore next */\n  const users = removeUserFromResults(req.user?.id!, searchUsers(q as string));\n\n  res.status(200).json({ results: users });\n});"
+        },
+        {
+          "path": "backend/database.ts",
+          "start": 142,
+          "end": 168,
+          "excerpt": "export const cleanSearchQuery = (query: string) => query.replace(/[^a-zA-Z0-9]/g, \"\");\n\nexport const setupSearch = curry((items: object[], options: {}, query: string) => {\n  const fuse = new Fuse(items, options);\n  return fuse.search(query);\n});\n\nexport const performSearch = (items: object[], options: {}, query: string) =>\n  flow(\n    cleanSearchQuery,\n    setupSearch(items, options),\n    map((result) => result.item)\n  )(query);\n\nexport const searchUsers = (query: string) => {\n  const items = getAllUsers();\n  return performSearch(\n    items,\n    {\n      keys: [\"firstName\", \"lastName\", \"username\", \"email\", \"phoneNumber\"],\n    },\n    query\n  ) as User[];\n};\n\nexport const removeUserFromResults = (userId: User[\"id\"], results: User[]) =>\n  remove({ id: userId }, results);"
+        },
+        {
+          "path": "backend/validators.ts",
+          "start": 18,
+          "end": 22,
+          "excerpt": "const isShortId = (value: string) => isValid(value);\n\nexport const shortIdValidation = (key: string) => check(key).custom(isShortId);\n\nexport const searchValidation = query(\"q\").exists();"
+        }
+      ]
+    },
+    {
+      "id": "send_payment",
+      "title": "Отправить деньги",
+      "kind": "atomic",
+      "effect": "write",
+      "bindings": [
+        {
+          "method": "POST",
+          "path": "/transactions",
+          "inputs": "Параметры: transactionType (body, string, обязателен): Тип операции: payment — отправка денег; request — запрос платежа.; receiverId (body, string, обязателен): Идентификатор адресата платежа или запроса. Проверяется только строковый тип, пробелы по краям удаляются.; description (body, string, обязателен): Описание операции; строка с удалением пробелов по краям. Проверки непустоты нет.; amount (body, number, обязателен): Сумма в долларах США. Валидатор принимает числовое значение, преобразует его в целое через toInt; доменный код умножает на 100 для хранения в центах. Проверки положительности нет.; privacyLevel (body, string, необязателен): Уровень видимости: public, private или contacts. Если не передан, используется defaultPrivacyLevel отправителя.; source (body, string, необязателен): Источник средств, по модели — идентификатор банковского счёта. Проверяется только строковый тип; используется при создании банковского списания.. Ответ: HTTP 200: {transaction: {...}} — сохранённая транзакция с id, uuid, source, amount в центах USD, description, receiverId, senderId, privacyLevel, status, requestStatus при наличии, createdAt и modifiedAt. Имена, аватары, likes и comments здесь не добавляются."
+        }
+      ],
+      "inputs": [
+        {
+          "name": "receiver_id",
+          "type": "string",
+          "description": "Идентификатор получателя.",
+          "required": true
+        },
+        {
+          "name": "amount",
+          "type": "integer",
+          "description": "Положительная сумма в целых долларах США.",
+          "required": true
+        },
+        {
+          "name": "description",
+          "type": "string",
+          "description": "Назначение платежа.",
+          "required": true
+        },
+        {
+          "name": "privacy",
+          "type": "string",
+          "description": "Видимость: public, private или contacts.",
+          "required": false
+        },
+        {
+          "name": "source",
+          "type": "string",
+          "description": "Идентификатор собственного банковского счёта — источника средств.",
+          "required": false
+        }
+      ],
+      "behavior": "Отправить плоское тело: transactionType='payment', receiverId=receiver_id, amount=amount, description=description; при наличии передать privacyLevel=privacy и source=source. До выполнения предупредить о списании средств и возможном банковском списании недостающей суммы при недостаточном внутреннем балансе. Не использовать нулевые или отрицательные суммы. Показать созданную transaction, не обещая, что возвращённый status отражает окончательное состояние.",
+      "value": "Выполняет перевод выбранному участнику.",
+      "uncertainty": [
+        "API не проверяет положительность суммы и корректность источника.",
+        "Ответ может содержать статус до завершения последующего обновления.",
+        "Ошибки при неизвестном получателе не описаны.",
+        "Не установлен точный ответ при несуществующем получателе или некорректном источнике средств.",
+        "Возвращаемый объект получен до последующего обновления статуса платежа; видимость этого обновления в ответе зависит от ссылочной семантики используемого хранилища.",
+        "Точный HTTP-формат ошибок валидации и аутентификации не установлен."
+      ],
+      "evidence": [
+        {
+          "path": "backend/transaction-routes.ts",
+          "start": 137,
+          "end": 153,
+          "excerpt": "router.post(\n  \"/\",\n  ensureAuthenticated,\n  validateMiddleware(isTransactionPayloadValidator),\n  (req, res) => {\n    const transactionPayload = req.body;\n    const transactionType = transactionPayload.transactionType;\n\n    remove(\"transactionType\", transactionPayload);\n\n    /* istanbul ignore next */\n    const transaction = createTransaction(req.user?.id!, transactionType, transactionPayload);\n\n    res.status(200);\n    res.json({ transaction });\n  }\n);"
+        },
+        {
+          "path": "backend/validators.ts",
+          "start": 81,
+          "end": 90,
+          "excerpt": "export const isTransactionPayloadValidator = [\n  body(\"transactionType\").isIn([\"payment\", \"request\"]).trim(),\n  body(\"privacyLevel\").optional().isIn(DefaultPrivacyLevelValues).trim(),\n  body(\"source\").optional().isString().trim(),\n  body(\"receiverId\").isString().trim(),\n  body(\"description\").isString().trim(),\n  body(\"amount\").isNumeric().trim().toInt(),\n];\n\nexport const isTransactionPatchValidator = [body(\"requestStatus\").isIn(RequestStatusValues)];"
+        },
+        {
+          "path": "backend/database.ts",
+          "start": 529,
+          "end": 568,
+          "excerpt": "  const sender = getUserById(userId);\n  const receiver = getUserById(transactionDetails.receiverId);\n  const transaction: Transaction = {\n    id: shortid(),\n    uuid: v4(),\n    source: transactionDetails.source,\n    amount: transactionDetails.amount * 100,\n    description: transactionDetails.description,\n    receiverId: transactionDetails.receiverId,\n    senderId: userId,\n    privacyLevel: transactionDetails.privacyLevel || sender.defaultPrivacyLevel,\n    status: TransactionStatus.pending,\n    requestStatus: transactionType === \"request\" ? TransactionRequestStatus.pending : undefined,\n    createdAt: new Date(),\n    modifiedAt: new Date(),\n  };\n\n  const savedTransaction = saveTransaction(transaction);\n\n  // if payment, debit sender's balance for payment amount\n  if (isPayment(transaction)) {\n    debitPayAppBalance(sender, transaction);\n    creditPayAppBalance(receiver, transaction);\n    updateTransactionById(transaction.id, {\n      status: TransactionStatus.complete,\n    });\n    createPaymentNotification(\n      transaction.receiverId,\n      transaction.id,\n      PaymentNotificationStatus.received\n    );\n  } else {\n    createPaymentNotification(\n      transaction.receiverId,\n      transaction.id,\n      PaymentNotificationStatus.requested\n    );\n  }\n\n  return savedTransaction;"
+        }
+      ]
+    },
+    {
+      "id": "request_payment",
+      "title": "Запросить деньги у участника",
+      "kind": "atomic",
+      "effect": "write",
+      "bindings": [
+        {
+          "method": "POST",
+          "path": "/transactions",
+          "inputs": "Параметры: transactionType (body, string, обязателен): Тип операции: payment — отправка денег; request — запрос платежа.; receiverId (body, string, обязателен): Идентификатор адресата платежа или запроса. Проверяется только строковый тип, пробелы по краям удаляются.; description (body, string, обязателен): Описание операции; строка с удалением пробелов по краям. Проверки непустоты нет.; amount (body, number, обязателен): Сумма в долларах США. Валидатор принимает числовое значение, преобразует его в целое через toInt; доменный код умножает на 100 для хранения в центах. Проверки положительности нет.; privacyLevel (body, string, необязателен): Уровень видимости: public, private или contacts. Если не передан, используется defaultPrivacyLevel отправителя.; source (body, string, необязателен): Источник средств, по модели — идентификатор банковского счёта. Проверяется только строковый тип; используется при создании банковского списания.. Ответ: HTTP 200: {transaction: {...}} — сохранённая транзакция с id, uuid, source, amount в центах USD, description, receiverId, senderId, privacyLevel, status, requestStatus при наличии, createdAt и modifiedAt. Имена, аватары, likes и comments здесь не добавляются."
+        }
+      ],
+      "inputs": [
+        {
+          "name": "receiver_id",
+          "type": "string",
+          "description": "Идентификатор адресата запроса.",
+          "required": true
+        },
+        {
+          "name": "amount",
+          "type": "integer",
+          "description": "Положительная сумма в целых долларах США.",
+          "required": true
+        },
+        {
+          "name": "description",
+          "type": "string",
+          "description": "Причина запроса.",
+          "required": true
+        },
+        {
+          "name": "privacy",
+          "type": "string",
+          "description": "Видимость: public, private или contacts.",
+          "required": false
+        }
+      ],
+      "behavior": "Передать transactionType='request', receiverId=receiver_id, amount и description в тело; privacy передать как privacyLevel при наличии. Использовать только положительные суммы. Объяснить, что создаётся запрос со статусом pending и уведомление адресату, без немедленного перевода денег.",
+      "value": "Позволяет попросить другого участника оплатить нужную сумму.",
+      "uncertainty": [
+        "Обработка несуществующего адресата не определена.",
+        "Не установлен точный ответ при несуществующем получателе или некорректном источнике средств.",
+        "Возвращаемый объект получен до последующего обновления статуса платежа; видимость этого обновления в ответе зависит от ссылочной семантики используемого хранилища.",
+        "Точный HTTP-формат ошибок валидации и аутентификации не установлен."
+      ],
+      "evidence": [
+        {
+          "path": "backend/transaction-routes.ts",
+          "start": 137,
+          "end": 153,
+          "excerpt": "router.post(\n  \"/\",\n  ensureAuthenticated,\n  validateMiddleware(isTransactionPayloadValidator),\n  (req, res) => {\n    const transactionPayload = req.body;\n    const transactionType = transactionPayload.transactionType;\n\n    remove(\"transactionType\", transactionPayload);\n\n    /* istanbul ignore next */\n    const transaction = createTransaction(req.user?.id!, transactionType, transactionPayload);\n\n    res.status(200);\n    res.json({ transaction });\n  }\n);"
+        },
+        {
+          "path": "backend/validators.ts",
+          "start": 81,
+          "end": 90,
+          "excerpt": "export const isTransactionPayloadValidator = [\n  body(\"transactionType\").isIn([\"payment\", \"request\"]).trim(),\n  body(\"privacyLevel\").optional().isIn(DefaultPrivacyLevelValues).trim(),\n  body(\"source\").optional().isString().trim(),\n  body(\"receiverId\").isString().trim(),\n  body(\"description\").isString().trim(),\n  body(\"amount\").isNumeric().trim().toInt(),\n];\n\nexport const isTransactionPatchValidator = [body(\"requestStatus\").isIn(RequestStatusValues)];"
+        },
+        {
+          "path": "backend/database.ts",
+          "start": 529,
+          "end": 568,
+          "excerpt": "  const sender = getUserById(userId);\n  const receiver = getUserById(transactionDetails.receiverId);\n  const transaction: Transaction = {\n    id: shortid(),\n    uuid: v4(),\n    source: transactionDetails.source,\n    amount: transactionDetails.amount * 100,\n    description: transactionDetails.description,\n    receiverId: transactionDetails.receiverId,\n    senderId: userId,\n    privacyLevel: transactionDetails.privacyLevel || sender.defaultPrivacyLevel,\n    status: TransactionStatus.pending,\n    requestStatus: transactionType === \"request\" ? TransactionRequestStatus.pending : undefined,\n    createdAt: new Date(),\n    modifiedAt: new Date(),\n  };\n\n  const savedTransaction = saveTransaction(transaction);\n\n  // if payment, debit sender's balance for payment amount\n  if (isPayment(transaction)) {\n    debitPayAppBalance(sender, transaction);\n    creditPayAppBalance(receiver, transaction);\n    updateTransactionById(transaction.id, {\n      status: TransactionStatus.complete,\n    });\n    createPaymentNotification(\n      transaction.receiverId,\n      transaction.id,\n      PaymentNotificationStatus.received\n    );\n  } else {\n    createPaymentNotification(\n      transaction.receiverId,\n      transaction.id,\n      PaymentNotificationStatus.requested\n    );\n  }\n\n  return savedTransaction;"
+        }
+      ]
+    },
+    {
+      "id": "get_notifications",
+      "title": "Посмотреть непрочитанные уведомления",
+      "kind": "atomic",
+      "effect": "read",
+      "bindings": [
+        {
+          "method": "GET",
+          "path": "/notifications",
+          "inputs": "Параметров нет. Ответ: 200, объект { results: [...] }. Элементы содержат userFullName и сохранённые поля уведомления: id, uuid, userId, transactionId, isRead, createdAt, modifiedAt; в зависимости от вида — status, likeId или commentId."
+        }
+      ],
+      "inputs": [],
+      "behavior": "Выполнить запрос без параметров. Показать results от новых к старым, включая автора события, вид события и идентификатор связанной операции. Уточнить, что просмотр не отмечает уведомления прочитанными.",
+      "value": "Помогает не пропустить платежи, запросы и реакции.",
+      "uncertainty": [
+        "Поведение при отсутствующих связанных объектах не определено.",
+        "Поведение при отсутствующей связанной транзакции, отметке, комментарии или пользователе в обработчике явно не определено."
+      ],
+      "evidence": [
+        {
+          "path": "backend/notification-routes.ts",
+          "start": 20,
+          "end": 26,
+          "excerpt": "router.get(\"/\", ensureAuthenticated, (req, res) => {\n  /* istanbul ignore next */\n  const notifications = getUnreadNotificationsByUserId(req.user?.id!);\n\n  res.status(200);\n  res.json({ results: notifications });\n});"
+        },
+        {
+          "path": "backend/database.ts",
+          "start": 694,
+          "end": 701,
+          "excerpt": "export const getNotificationBy = (key: string, value: any): NotificationType =>\n  getBy(NOTIFICATION_TABLE, key, value);\n\nexport const getNotificationsByObj = (query: object): Notification[] =>\n  getAllByObj(NOTIFICATION_TABLE, query);\n\nexport const getUnreadNotificationsByUserId = (userId: string) =>\n  flow(getNotificationsByObj, formatNotificationsForApiResponse)({ userId, isRead: false });"
+        },
+        {
+          "path": "backend/database.ts",
+          "start": 791,
+          "end": 824,
+          "excerpt": "export const formatNotificationForApiResponse = (\n  notification: NotificationType\n): NotificationResponseItem => {\n  let userFullName = getFullNameForUser(notification.userId);\n  const transaction = getTransactionById(notification.transactionId);\n\n  if (isRequestTransaction(transaction)) {\n    userFullName = getFullNameForUser(transaction.senderId);\n  }\n\n  if (isLikeNotification(notification)) {\n    const like = getLikeById(notification.likeId);\n    userFullName = getFullNameForUser(like.userId);\n  }\n\n  if (isCommentNotification(notification)) {\n    const comment = getCommentById(notification.commentId);\n    userFullName = getFullNameForUser(comment.userId);\n  }\n\n  return {\n    userFullName,\n    ...notification,\n  };\n};\n\nexport const formatNotificationsForApiResponse = (\n  notifications: NotificationResponseItem[]\n): NotificationResponseItem[] =>\n  orderBy(\n    [(notification: NotificationResponseItem) => new Date(notification.modifiedAt)],\n    [\"desc\"],\n    notifications.map((notification) => formatNotificationForApiResponse(notification))\n  );"
+        }
+      ]
+    },
+    {
+      "id": "set_notification_read",
+      "title": "Изменить отметку прочтения уведомления",
+      "kind": "atomic",
+      "effect": "write",
+      "bindings": [
+        {
+          "method": "PATCH",
+          "path": "/notifications/:notificationId",
+          "inputs": "Параметры: notificationId (path, string, обязателен): Идентификатор уведомления; проверяется на соответствие shortid.; isRead (body, boolean, обязателен): Признак прочтения: true — прочитано, false — не прочитано. Проверяется isBoolean(), явного преобразования типа нет.; дополнительные поля (body, object, необязателен): Произвольные дополнительные свойства тела не отфильтровываются: всё тело передаётся в assign. В частности, технически могут перезаписываться id, uuid, userId, transactionId, status, likeId, commentId, createdAt и modifiedAt. Их типы и значения маршрутом не проверяются.. Ответ: 204 без тела ответа."
+        }
+      ],
+      "inputs": [
+        {
+          "name": "notification_id",
+          "type": "string",
+          "description": "Идентификатор собственного уведомления.",
+          "required": true
+        },
+        {
+          "name": "is_read",
+          "type": "boolean",
+          "description": "Прочитано — true, не прочитано — false.",
+          "required": true
+        }
+      ],
+      "behavior": "Подставить notification_id в notificationId пути и отправить только isRead=is_read в теле. Использовать идентификатор собственного уведомления, например полученный из списка уведомлений. Не передавать дополнительные поля.",
+      "value": "Позволяет убрать просмотренное событие из непрочитанных или вернуть отметку.",
+      "uncertainty": [
+        "API не проверяет владельца уведомления.",
+        "Ответ при неизвестном идентификаторе не определён.",
+        "Отдельная обработка отсутствующего уведомления не предусмотрена; точное поведение поиска и assign при отсутствии записи из прочитанного кода не установлено.",
+        "Дополнительные поля — описание фактической передачи всего тела, а не именованный параметр JSON."
+      ],
+      "evidence": [
+        {
+          "path": "backend/notification-routes.ts",
+          "start": 44,
+          "end": 56,
+          "excerpt": "//PATCH /notifications/:notificationId - scoped-user\nrouter.patch(\n  \"/:notificationId\",\n  ensureAuthenticated,\n  validateMiddleware([shortIdValidation(\"notificationId\"), ...isNotificationPatchValidator]),\n  (req, res) => {\n    const { notificationId } = req.params;\n    /* istanbul ignore next */\n    updateNotificationById(req.user?.id!, notificationId, req.body);\n\n    res.sendStatus(204);\n  }\n);"
+        },
+        {
+          "path": "backend/validators.ts",
+          "start": 98,
+          "end": 103,
+          "excerpt": "export const isNotificationsBodyValidator = [\n  body(\"items.*.type\").isIn(NotificationsTypeValues).trim(),\n  body(\"items.*.transactionId\").custom(isShortId),\n];\n\nexport const isNotificationPatchValidator = [body(\"isRead\").isBoolean()];"
+        },
+        {
+          "path": "backend/database.ts",
+          "start": 781,
+          "end": 789,
+          "excerpt": "export const updateNotificationById = (\n  userId: string,\n  notificationId: string,\n  edits: Partial<NotificationType>\n) => {\n  const notification = getNotificationBy(\"id\", notificationId);\n\n  db.get(NOTIFICATION_TABLE).find(notification).assign(edits).write();\n};"
+        }
+      ]
+    },
+    {
+      "id": "list_bank_accounts",
+      "title": "Посмотреть свои банковские счета",
+      "kind": "atomic",
+      "effect": "read",
+      "bindings": [
+        {
+          "method": "GET",
+          "path": "/bankAccounts",
+          "inputs": "Параметров нет. Ответ: HTTP 200 с results — массивом банковских счетов; при отсутствии совпадений — пустой массив. Модель счёта содержит id, uuid, userId, bankName, accountNumber, routingNumber, isDeleted, createdAt, modifiedAt. Маскирования реквизитов в обработчике нет. Без аутентификации — HTTP 401 с error: Unauthorized."
+        }
+      ],
+      "inputs": [],
+      "behavior": "Выполнить запрос без параметров. Показать results с банком, идентификатором и isDeleted; номера счетов маскировать при обычном показе. Отдельно обозначить удалённые счета, поскольку API тоже возвращает их.",
+      "value": "Помогает выбрать источник средств и проверить привязанные счета.",
+      "uncertainty": [],
+      "evidence": [
+        {
+          "path": "backend/bankaccount-routes.ts",
+          "start": 18,
+          "end": 24,
+          "excerpt": "router.get(\"/\", ensureAuthenticated, (req, res) => {\n  /* istanbul ignore next */\n  const accounts = getBankAccountsByUserId(req.user?.id!);\n\n  res.status(200);\n  res.json({ results: accounts });\n});"
+        },
+        {
+          "path": "backend/database.ts",
+          "start": 834,
+          "end": 840,
+          "excerpt": "export const getAllContacts = () => db.get(CONTACT_TABLE).value();\n\n/* istanbul ignore next */\nexport const getAllTransactions = () => db.get(TRANSACTION_TABLE).value();\n\n/* istanbul ignore */\nexport const getBankAccountsByUserId = (userId: string) => getBankAccountsBy(\"userId\", userId);"
+        },
+        {
+          "path": "src/models/bankaccount.ts",
+          "start": 1,
+          "end": 11,
+          "excerpt": "export interface BankAccount {\n  id: string;\n  uuid: string;\n  userId: string;\n  bankName: string;\n  accountNumber: string;\n  routingNumber: string;\n  isDeleted: boolean;\n  createdAt: Date;\n  modifiedAt: Date;\n}"
+        }
+      ]
+    },
+    {
+      "id": "create_bank_account",
+      "title": "Привязать банковский счёт",
+      "kind": "atomic",
+      "effect": "write",
+      "bindings": [
+        {
+          "method": "POST",
+          "path": "/bankAccounts",
+          "inputs": "Параметры: bankName (body, string, обязателен): Название банка. Пробелы по краям удаляются; ограничения длины и перечень допустимых банков не заданы.; accountNumber (body, string, обязателен): Номер банковского счёта как строка, без единиц измерения. Пробелы по краям удаляются; проверок длины, цифрового состава и уникальности нет.; routingNumber (body, string, обязателен): Банковский маршрутный номер как строка, без единиц измерения. Пробелы по краям удаляются; формат и контрольная сумма не проверяются.. Ответ: HTTP 200 с account: id, uuid, userId, bankName, accountNumber, routingNumber, isDeleted, createdAt, modifiedAt. Возвращаются сохранённые реквизиты без маскирования."
+        }
+      ],
+      "inputs": [
+        {
+          "name": "bank_name",
+          "type": "string",
+          "description": "Название банка.",
+          "required": true
+        },
+        {
+          "name": "account_number",
+          "type": "string",
+          "description": "Номер счёта; строка сохраняет ведущие нули.",
+          "required": true
+        },
+        {
+          "name": "routing_number",
+          "type": "string",
+          "description": "Маршрутный номер банка.",
+          "required": true
+        }
+      ],
+      "behavior": "Передать bank_name как bankName, account_number как accountNumber, routing_number как routingNumber. Показать идентификатор созданного account и название банка, маскируя реквизиты. Уточнить, что API сохраняет реквизиты, но не подтверждает их действительность.",
+      "value": "Добавляет собственный счёт для дальнейшего использования.",
+      "uncertainty": [
+        "API не проверяет формат, контрольные суммы, непустоту и уникальность реквизитов.",
+        "Не установлены формат ответа и HTTP-статус при ошибке записи в хранилище."
+      ],
+      "evidence": [
+        {
+          "path": "backend/bankaccount-routes.ts",
+          "start": 41,
+          "end": 48,
+          "excerpt": "//POST /bankAccounts (scoped-user)\nrouter.post(\"/\", ensureAuthenticated, validateMiddleware(isBankAccountValidator), (req, res) => {\n  /* istanbul ignore next */\n  const account = createBankAccountForUser(req.user?.id!, req.body);\n\n  res.status(200);\n  res.json({ account });\n});"
+        },
+        {
+          "path": "backend/validators.ts",
+          "start": 33,
+          "end": 37,
+          "excerpt": "export const isBankAccountValidator = [\n  body(\"bankName\").isString().trim(),\n  body(\"accountNumber\").isString().trim(),\n  body(\"routingNumber\").isString().trim(),\n];"
+        },
+        {
+          "path": "backend/database.ts",
+          "start": 258,
+          "end": 283,
+          "excerpt": "export const createBankAccount = (bankaccount: BankAccount) => {\n  db.get(BANK_ACCOUNT_TABLE).push(bankaccount).write();\n\n  // manual lookup after create\n  return getBankAccountBy(\"id\", bankaccount.id);\n};\n\nexport const createBankAccountForUser = (userId: string, accountDetails: Partial<BankAccount>) => {\n  const accountId = shortid();\n  const bankaccount: BankAccount = {\n    id: accountId,\n    uuid: v4(),\n    userId,\n    bankName: accountDetails.bankName!,\n    accountNumber: accountDetails.accountNumber!,\n    routingNumber: accountDetails.routingNumber!,\n    isDeleted: false,\n    createdAt: new Date(),\n    modifiedAt: new Date(),\n  };\n\n  // Write bank account record to the database\n  const result = createBankAccount(bankaccount);\n\n  return result;\n};"
+        }
+      ]
+    },
+    {
+      "id": "delete_bank_account",
+      "title": "Отключить банковский счёт",
+      "kind": "atomic",
+      "effect": "write",
+      "bindings": [
+        {
+          "method": "DELETE",
+          "path": "/bankAccounts/:bankAccountId",
+          "inputs": "Параметры: bankAccountId (path, string, обязателен): Идентификатор удаляемого счёта, проходящий shortid.isValid; единиц измерения нет.. Ответ: HTTP 200. Обработчик передаёт в res.json объект {account}, однако removeBankAccountById ничего не возвращает, поэтому account имеет значение undefined и при обычной JSON-сериализации поле отсутствует: тело {}."
+        }
+      ],
+      "inputs": [
+        {
+          "name": "bank_account_id",
+          "type": "string",
+          "description": "Идентификатор собственного банковского счёта из списка счетов.",
+          "required": true
+        }
+      ],
+      "behavior": "Подставить bank_account_id в bankAccountId пути. Предупредить, что это мягкое удаление: запись остаётся в базе и списке с isDeleted=true, связанные операции не удаляются. Не представлять пустой ответ как сведения об удалённой записи.",
+      "value": "Позволяет прекратить использование ненужного привязанного счёта.",
+      "uncertainty": [
+        "API не проверяет владельца; использовать только собственные счета.",
+        "Поведение при неизвестном идентификаторе не определено.",
+        "Поведение операции хранилища при неизвестном id и соответствующий ответ при ошибке не установлены."
+      ],
+      "evidence": [
+        {
+          "path": "backend/bankaccount-routes.ts",
+          "start": 50,
+          "end": 63,
+          "excerpt": "//DELETE (soft) /bankAccounts (scoped-user)\nrouter.delete(\n  \"/:bankAccountId\",\n  ensureAuthenticated,\n  validateMiddleware([shortIdValidation(\"bankAccountId\")]),\n  (req, res) => {\n    const { bankAccountId } = req.params;\n\n    const account = removeBankAccountById(bankAccountId);\n\n    res.status(200);\n    res.json({ account });\n  }\n);"
+        },
+        {
+          "path": "backend/database.ts",
+          "start": 285,
+          "end": 290,
+          "excerpt": "export const removeBankAccountById = (bankAccountId: string) => {\n  db.get(BANK_ACCOUNT_TABLE)\n    .find({ id: bankAccountId })\n    .assign({ isDeleted: true }) // soft delete\n    .write();\n};"
+        },
+        {
+          "path": "backend/validators.ts",
+          "start": 18,
+          "end": 20,
+          "excerpt": "const isShortId = (value: string) => isValid(value);\n\nexport const shortIdValidation = (key: string) => check(key).custom(isShortId);"
+        }
+      ]
+    },
+    {
+      "id": "list_bank_transfers",
+      "title": "Посмотреть банковские списания и пополнения",
+      "kind": "atomic",
+      "effect": "read",
+      "bindings": [
+        {
+          "method": "GET",
+          "path": "/bankTransfers",
+          "inputs": "Параметров нет. Ответ: HTTP 200 с transfers — массивом записей банковских переводов. Модель содержит id, uuid, userId, source, amount, type (withdrawal или deposit), transactionId, createdAt, modifiedAt."
+        }
+      ],
+      "inputs": [],
+      "behavior": "Выполнить запрос без параметров. Показать transfers с типом withdrawal или deposit, суммой, источником, датами и transactionId. Не приписывать суммам неподтверждённые единицы.",
+      "value": "Помогает разобраться в банковских движениях, связанных с платежами.",
+      "uncertainty": [
+        "Единицы amount, семантика source и порядок записей не определены.",
+        "Единицы amount и точная семантика source в прочитанной модели не определены.",
+        "Порядок записей не задан явно."
+      ],
+      "evidence": [
+        {
+          "path": "backend/banktransfer-routes.ts",
+          "start": 11,
+          "end": 18,
+          "excerpt": "//GET /bankTransfers (scoped-user)\nrouter.get(\"/\", ensureAuthenticated, (req, res) => {\n  /* istanbul ignore next */\n  const transfers = getBankTransfersByUserId(req.user?.id!);\n\n  res.status(200);\n  res.json({ transfers });\n});"
+        },
+        {
+          "path": "backend/database.ts",
+          "start": 297,
+          "end": 303,
+          "excerpt": "export const getBankTransferBy = (key: string, value: any) =>\n  getBy(BANK_TRANSFER_TABLE, key, value);\n\nexport const getBankTransfersBy = (key: string, value: any) =>\n  getAllBy(BANK_TRANSFER_TABLE, key, value);\n\nexport const getBankTransfersByUserId = (userId: string) => getBankTransfersBy(\"userId\", userId);"
+        },
+        {
+          "path": "src/models/banktransfer.ts",
+          "start": 1,
+          "end": 16,
+          "excerpt": "export enum BankTransferType {\n  withdrawal = \"withdrawal\",\n  deposit = \"deposit\",\n}\nexport interface BankTransfer {\n  id: string;\n  uuid: string;\n  userId: string;\n  source: string;\n  amount: number;\n  type: BankTransferType;\n  transactionId: string;\n  createdAt: Date;\n  modifiedAt: Date;\n}\nexport type BankTransferPayload = Omit<BankTransfer, \"id\" | \"uuid\" | \"createdAt\" | \"modifiedAt\">;"
+        }
+      ]
+    },
+    {
+      "id": "list_contacts",
+      "title": "Посмотреть контакты пользователя",
+      "kind": "atomic",
+      "effect": "read",
+      "bindings": [
+        {
+          "method": "GET",
+          "path": "/contacts/:username",
+          "inputs": "Параметры: username (path, string, обязателен): Имя пользователя, контакты которого нужно получить; явных ограничений формата в маршруте нет.. Ответ: HTTP 200 с объектом contacts — массивом записей контактов. Записи создаются с полями id, uuid, userId, contactUserId, createdAt, modifiedAt."
+        }
+      ],
+      "inputs": [
+        {
+          "name": "username",
+          "type": "string",
+          "description": "Логин пользователя, список контактов которого нужно открыть.",
+          "required": true
+        }
+      ],
+      "behavior": "Подставить username в путь. Показать contacts как связи с полями id и contactUserId; пояснить, что API не возвращает развёрнутые профили. Для управления своими контактами использовать собственный логин.",
+      "value": "Позволяет найти существующую связь и её идентификатор.",
+      "uncertainty": [
+        "Результат для несуществующего логина не определён.",
+        "Результат для несуществующего username явно не обработан.",
+        "Возможные ограничения доступа вне данного маршрута не установлены."
+      ],
+      "evidence": [
+        {
+          "path": "backend/contact-routes.ts",
+          "start": 12,
+          "end": 19,
+          "excerpt": "router.get(\"/:username\", (req, res) => {\n  const { username } = req.params;\n\n  const contacts = getContactsByUsername(username);\n\n  res.status(200);\n  res.json({ contacts });\n});"
+        },
+        {
+          "path": "backend/database.ts",
+          "start": 211,
+          "end": 241,
+          "excerpt": "export const getContactBy = (key: string, value: any) => getBy(CONTACT_TABLE, key, value);\n\nexport const getContactsBy = (key: string, value: any) => getAllBy(CONTACT_TABLE, key, value);\n\nexport const getContactsByUsername = (username: string) =>\n  flow(getUserByUsername, getUserId, getContactsByUserId)(username);\n\nexport const getContactsByUserId = (userId: string): Contact[] => getContactsBy(\"userId\", userId);\n\nexport const createContact = (contact: Contact) => {\n  db.get(CONTACT_TABLE).push(contact).write();\n\n  // manual lookup after create\n  return getContactBy(\"id\", contact.id);\n};\n\nexport const removeContactById = (contactId: string) => {\n  const contact = getContactBy(\"id\", contactId);\n\n  db.get(CONTACT_TABLE).remove(contact).write();\n};\n\nexport const createContactForUser = (userId: string, contactUserId: string) => {\n  const contactId = shortid();\n  const contact: Contact = {\n    id: contactId,\n    uuid: v4(),\n    userId,\n    contactUserId,\n    createdAt: new Date(),\n    modifiedAt: new Date(),"
+        },
+        {
+          "path": "backend/database.ts",
+          "start": 111,
+          "end": 128,
+          "excerpt": "export const getAllBy = (entity: keyof DbSchema, key: string, value: any) => {\n  const result = db\n    .get(entity)\n    // @ts-ignore\n    .filter({ [`${key}`]: value })\n    .value();\n\n  return result;\n};\n\nexport const getBy = (entity: keyof DbSchema, key: string, value: any) => {\n  const result = db\n    .get(entity)\n    // @ts-ignore\n    .find({ [`${key}`]: value })\n    .value();\n\n  return result;"
+        }
+      ]
+    },
+    {
+      "id": "add_contact",
+      "title": "Добавить участника в контакты",
+      "kind": "atomic",
+      "effect": "write",
+      "bindings": [
+        {
+          "method": "POST",
+          "path": "/contacts",
+          "inputs": "Параметры: contactUserId (body, string, обязателен): Идентификатор добавляемого пользователя; должен проходить shortid.isValid. Обработчик читает его из тела, хотя валидатор check не ограничен телом запроса.. Ответ: HTTP 200 с contact: созданная запись с полями id, uuid, userId, contactUserId, createdAt, modifiedAt. Без аутентификации — HTTP 401 с error: Unauthorized; при ошибке валидации — HTTP 422 с errors."
+        }
+      ],
+      "inputs": [
+        {
+          "name": "contact_user_id",
+          "type": "string",
+          "description": "Идентификатор выбранного участника.",
+          "required": true
+        }
+      ],
+      "behavior": "Отправить contactUserId=contact_user_id. Показать созданный contact. Предупредить, что связь односторонняя, API допускает дубли и не проверяет существование участника; использовать идентификатор найденного пользователя.",
+      "value": "Сохраняет участника для общения и просмотра активности.",
+      "uncertainty": [
+        "Проверки дублирования и добавления самого себя отсутствуют.",
+        "Валидатор ищет contactUserId в нескольких частях запроса, а обработчик использует только тело; поведение при несовпадении этих значений отдельно не определено."
+      ],
+      "evidence": [
+        {
+          "path": "backend/contact-routes.ts",
+          "start": 22,
+          "end": 34,
+          "excerpt": "router.post(\n  \"/\",\n  ensureAuthenticated,\n  validateMiddleware([shortIdValidation(\"contactUserId\")]),\n  (req, res) => {\n    const { contactUserId } = req.body;\n    /* istanbul ignore next */\n    const contact = createContactForUser(req.user?.id!, contactUserId);\n\n    res.status(200);\n    res.json({ contact });\n  }\n);"
+        },
+        {
+          "path": "backend/database.ts",
+          "start": 220,
+          "end": 248,
+          "excerpt": "export const createContact = (contact: Contact) => {\n  db.get(CONTACT_TABLE).push(contact).write();\n\n  // manual lookup after create\n  return getContactBy(\"id\", contact.id);\n};\n\nexport const removeContactById = (contactId: string) => {\n  const contact = getContactBy(\"id\", contactId);\n\n  db.get(CONTACT_TABLE).remove(contact).write();\n};\n\nexport const createContactForUser = (userId: string, contactUserId: string) => {\n  const contactId = shortid();\n  const contact: Contact = {\n    id: contactId,\n    uuid: v4(),\n    userId,\n    contactUserId,\n    createdAt: new Date(),\n    modifiedAt: new Date(),\n  };\n\n  // Write contact record to the database\n  const result = createContact(contact);\n\n  return result;\n};"
+        },
+        {
+          "path": "backend/validators.ts",
+          "start": 18,
+          "end": 20,
+          "excerpt": "const isShortId = (value: string) => isValid(value);\n\nexport const shortIdValidation = (key: string) => check(key).custom(isShortId);"
+        }
+      ]
+    },
+    {
+      "id": "remove_contact",
+      "title": "Удалить участника из контактов",
+      "kind": "atomic",
+      "effect": "write",
+      "bindings": [
+        {
+          "method": "DELETE",
+          "path": "/contacts/:contactId",
+          "inputs": "Параметры: contactId (path, string, обязателен): Идентификатор записи контакта, не идентификатор пользователя; должен проходить shortid.isValid.. Ответ: HTTP 200. Обработчик формирует { contacts }, но removeContactById ничего не возвращает: contacts равен undefined, поэтому при обычной JSON-сериализации тело будет {}. Без аутентификации — HTTP 401 с error: Unauthorized; при ошибке валидации — HTTP 422 с errors."
+        }
+      ],
+      "inputs": [
+        {
+          "name": "contact_id",
+          "type": "string",
+          "description": "Идентификатор собственной записи контакта, не идентификатор участника.",
+          "required": true
+        }
+      ],
+      "behavior": "Подставить contact_id в contactId пути. Использовать запись из собственного списка контактов. Объяснить, что удаляется только связь: участник и обратный контакт сохраняются.",
+      "value": "Позволяет поддерживать актуальный список контактов.",
+      "uncertainty": [
+        "Проверка владельца отсутствует.",
+        "Результат при неизвестной записи не определён.",
+        "Для отсутствующего contactId нет явной проверки и отдельного ответа; фактический результат удаления зависит от поведения хранилища при неопределённой найденной записи."
+      ],
+      "evidence": [
+        {
+          "path": "backend/contact-routes.ts",
+          "start": 36,
+          "end": 48,
+          "excerpt": "router.delete(\n  \"/:contactId\",\n  ensureAuthenticated,\n  validateMiddleware([shortIdValidation(\"contactId\")]),\n  (req, res) => {\n    const { contactId } = req.params;\n\n    const contacts = removeContactById(contactId);\n\n    res.status(200);\n    res.json({ contacts });\n  }\n);"
+        },
+        {
+          "path": "backend/database.ts",
+          "start": 227,
+          "end": 231,
+          "excerpt": "export const removeContactById = (contactId: string) => {\n  const contact = getContactBy(\"id\", contactId);\n\n  db.get(CONTACT_TABLE).remove(contact).write();\n};"
+        },
+        {
+          "path": "backend/validators.ts",
+          "start": 18,
+          "end": 20,
+          "excerpt": "const isShortId = (value: string) => isValid(value);\n\nexport const shortIdValidation = (key: string) => check(key).custom(isShortId);"
+        }
+      ]
+    },
+    {
+      "id": "list_public_feed",
+      "title": "Посмотреть общую ленту операций",
+      "kind": "atomic",
+      "effect": "read",
+      "bindings": [
+        {
+          "method": "GET",
+          "path": "/transactions/public",
+          "inputs": "Параметры: page (query, integer, необязателен): Номер страницы. Для числового значения 1 перед публичными транзакциями добавляются первые пять транзакций контактов.; limit (query, integer, необязателен): Количество записей на странице; значения по умолчанию и ограничения не установлены.; order (query, string, необязателен): Единственное допустимое непустое значение — default. Отдельной смены сортировки по этому параметру в доменном коде нет.; dateRangeStart (query, string, необязателен): Начало включительного интервала createdAt; преобразуется через new Date и применяется вместе с dateRangeEnd. На этом маршруте не валидируется.; dateRangeEnd (query, string, необязателен): Конец включительного интервала createdAt; преобразуется через new Date и применяется вместе с dateRangeStart. На этом маршруте не валидируется.; amountMin (query, number, необязателен): Нижняя включительная граница суммы в центах USD; фильтр требует обе ненулевые границы. На этом маршруте не валидируется.; amountMax (query, number, необязателен): Верхняя исключительная граница суммы в центах USD; фильтр требует обе ненулевые границы. На этом маршруте не валидируется.. Ответ: HTTP 200: {pageData: {page, limit, hasNextPages, totalPages}, results: [...]}. Записи содержат поля транзакции, сумму в центах USD, имена и аватары отправителя и получателя, массивы likes и comments. totalPages рассчитывается по списку, выбранному для текущей страницы, поэтому добавление контактов на первой странице может менять его."
+        }
+      ],
+      "inputs": [
+        {
+          "name": "page",
+          "type": "integer",
+          "description": "Номер страницы.",
+          "required": false
+        },
+        {
+          "name": "limit",
+          "type": "integer",
+          "description": "Размер страницы.",
+          "required": false
+        },
+        {
+          "name": "date_start",
+          "type": "string",
+          "description": "Начало включительного интервала дат.",
+          "required": false
+        },
+        {
+          "name": "date_end",
+          "type": "string",
+          "description": "Конец включительного интервала дат.",
+          "required": false
+        },
+        {
+          "name": "amount_min",
+          "type": "string",
+          "description": "Нижняя граница суммы в центах USD как числовая строка.",
+          "required": false
+        },
+        {
+          "name": "amount_max",
+          "type": "string",
+          "description": "Верхняя исключительная граница суммы в центах USD как числовая строка.",
+          "required": false
+        }
+      ],
+      "behavior": "Передать page, limit и соответствия date_start→dateRangeStart, date_end→dateRangeEnd, amount_min→amountMin, amount_max→amountMax в query. Показать results и pageData. Диапазоны требуют обеих границ, сумма — ненулевых. Пояснить, что первая страница может включать до пяти операций контактов перед публичной частью.",
+      "value": "Позволяет просматривать активность приложения.",
+      "uncertainty": [
+        "Пагинация первой и последующих страниц формируется по разным спискам.",
+        "Параметры диапазонов могут нестабильно влиять на часть контактов.",
+        "Точные значения по умолчанию, приведение типов и ограничения общей пагинации не установлены.",
+        "Из-за передачи query в выборку контактов при активном диапазоне дополнительные query-поля могут влиять на эту часть через сопоставление полей записей; это не оформлено как стабильный контракт.",
+        "Точный формат ошибок не установлен."
+      ],
+      "evidence": [
+        {
+          "path": "backend/transaction-routes.ts",
+          "start": 94,
+          "end": 133,
+          "excerpt": "router.get(\n  \"/public\",\n  ensureAuthenticated,\n  validateMiddleware(isTransactionPublicQSValidator),\n  (req, res) => {\n    const isFirstPage = (req.query.page as unknown as number) === 1;\n\n    /* istanbul ignore next */\n    let transactions = !isEmpty(req.query)\n      ? getPublicTransactionsByQuery(req.user?.id!, req.query)\n      : /* istanbul ignore next */\n        getPublicTransactionsDefaultSort(req.user?.id!);\n\n    const { contactsTransactions, publicTransactions } = transactions;\n\n    let publicTransactionsWithContacts;\n\n    if (isFirstPage) {\n      const firstFiveContacts = slice(0, 5, contactsTransactions);\n\n      publicTransactionsWithContacts = concat(firstFiveContacts, publicTransactions);\n    }\n\n    const { totalPages, data: paginatedItems } = getPaginatedItems(\n      req.query.page as unknown as number,\n      req.query.limit as unknown as number,\n      isFirstPage ? publicTransactionsWithContacts : publicTransactions\n    );\n\n    res.status(200);\n    res.json({\n      pageData: {\n        page: res.locals.paginate.page,\n        limit: res.locals.paginate.limit,\n        hasNextPages: res.locals.paginate.hasNextPages(totalPages),\n        totalPages,\n      },\n      results: paginatedItems,\n    });\n  }"
+        },
+        {
+          "path": "backend/database.ts",
+          "start": 450,
+          "end": 487,
+          "excerpt": "export const getContactsTransactionIds = (userId: string): Transaction[\"id\"][] =>\n  flow(getTransactionsForUserContacts, getTransactionIds)(userId);\n\nexport const nonContactPublicTransactions = (userId: string): Transaction[] => {\n  const contactsTransactionIds = getContactsTransactionIds(userId);\n  return flow(\n    getAllPublicTransactions,\n    reject((transaction: Transaction) => includes(transaction.id, contactsTransactionIds))\n  )();\n};\n\nexport const getNonContactPublicTransactionsForApi = (userId: string) =>\n  flow(nonContactPublicTransactions, formatTransactionsForApiResponse)(userId);\n\nexport const getPublicTransactionsDefaultSort = (userId: string) => ({\n  contactsTransactions: getTransactionsForUserContacts(userId),\n  publicTransactions: getNonContactPublicTransactionsForApi(userId),\n});\n\nexport const getPublicTransactionsByQuery = (userId: string, query: TransactionQueryPayload) => {\n  if (query && (hasDateQueryFields(query) || hasAmountQueryFields(query))) {\n    const { dateRangeStart, dateRangeEnd } = getDateQueryFields(query);\n    const { amountMin, amountMax } = getAmountQueryFields(query);\n\n    return {\n      contactsTransactions: getTransactionsForUserContacts(userId, query),\n      publicTransactions: flow(\n        transactionsWithinDateRange(dateRangeStart!, dateRangeEnd!),\n        transactionsWithinAmountRange(amountMin!, amountMax!)\n      )(getNonContactPublicTransactionsForApi(userId)),\n    };\n  } else {\n    return {\n      contactsTransactions: getTransactionsForUserContacts(userId),\n      publicTransactions: getNonContactPublicTransactionsForApi(userId),\n    };\n  }\n};"
+        },
+        {
+          "path": "backend/validators.ts",
+          "start": 90,
+          "end": 94,
+          "excerpt": "export const isTransactionPatchValidator = [body(\"requestStatus\").isIn(RequestStatusValues)];\n\nexport const isTransactionPublicQSValidator = [\n  query(\"order\").optional({ checkFalsy: true }).isIn([\"default\"]),\n];"
+        }
+      ]
+    },
+    {
+      "id": "list_contacts_feed",
+      "title": "Посмотреть операции контактов",
+      "kind": "atomic",
+      "effect": "read",
+      "bindings": [
+        {
+          "method": "GET",
+          "path": "/transactions/contacts",
+          "inputs": "Параметры: page (query, integer, необязателен): Номер страницы. Используется общей пагинацией; точные ограничения и значение по умолчанию не установлены.; limit (query, integer, необязателен): Количество транзакций на странице; точные ограничения и значение по умолчанию не установлены.; status (query, string, необязателен): Статус: pending, incomplete или complete. Неизвестное значение санитайзер заменяет на undefined.; requestStatus (query, string, необязателен): Статус запроса платежа: pending, accepted или rejected. Неизвестное значение санитайзер заменяет на undefined.; receiverId (query, string, необязателен): Идентификатор получателя для сопоставления с полем транзакции; пробелы по краям удаляются.; senderId (query, string, необязателен): Идентификатор отправителя для сопоставления с полем транзакции; пробелы по краям удаляются.; rangeStartTs (query, string, необязателен): Валидатор принимает строку, но доменная фильтрация дат использует dateRangeStart. Специальной обработки этого имени не найдено.; rangeEndTs (query, string, необязателен): Валидатор принимает строку, но доменная фильтрация дат использует dateRangeEnd. Специальной обработки этого имени не найдено.; dateRangeStart (query, string, необязателен): Начало интервала createdAt, преобразуемое через new Date; применяется вместе с dateRangeEnd. Отдельной проверки формата нет.; dateRangeEnd (query, string, необязателен): Конец интервала createdAt, преобразуемое через new Date; применяется вместе с dateRangeStart. Границы интервала включаются.; amountMin (query, number, необязателен): Нижняя граница суммы в центах USD, включительно. Проверяется как числовое значение; фильтрация требует обе ненулевые границы.; amountMax (query, number, необязателен): Верхняя граница суммы в центах USD, исключительно. Проверяется как числовое значение; фильтрация требует обе ненулевые границы.. Ответ: HTTP 200: {pageData: {page, limit, hasNextPages, totalPages}, results: [...]}. Элементы results содержат поля транзакции, включая id, uuid, source, amount в центах USD, description, senderId, receiverId, privacyLevel, status, requestStatus при наличии, createdAt и modifiedAt; дополнительно receiverName, senderName, receiverAvatar, senderAvatar, likes и comments."
+        }
+      ],
+      "inputs": [
+        {
+          "name": "page",
+          "type": "integer",
+          "description": "Номер страницы.",
+          "required": false
+        },
+        {
+          "name": "limit",
+          "type": "integer",
+          "description": "Размер страницы.",
+          "required": false
+        },
+        {
+          "name": "status",
+          "type": "string",
+          "description": "Статус: pending, incomplete или complete.",
+          "required": false
+        },
+        {
+          "name": "request_status",
+          "type": "string",
+          "description": "Статус запроса: pending, accepted или rejected.",
+          "required": false
+        }
+      ],
+      "behavior": "Передать page, limit, status и requestStatus=request_status в query. Показать results и pageData. Не передавать переопределяющие участников фильтры. Не заявлять, что объединённая лента глобально отсортирована или ограничена только публичными операциями.",
+      "value": "Показывает финансовую активность добавленных контактов.",
+      "uncertainty": [
+        "Отдельного ограничения privacyLevel в API нет.",
+        "Глобальная сортировка объединения не выполняется.",
+        "Точные значения по умолчанию и ограничения общей пагинации не установлены.",
+        "Валидатор и доменный код расходятся в именах параметров дат: rangeStartTs/rangeEndTs и dateRangeStart/dateRangeEnd.",
+        "Точный HTTP-формат ошибок валидации и аутентификации не установлен."
+      ],
+      "evidence": [
+        {
+          "path": "backend/transaction-routes.ts",
+          "start": 62,
+          "end": 91,
+          "excerpt": "router.get(\n  \"/contacts\",\n  ensureAuthenticated,\n  validateMiddleware([\n    sanitizeTransactionStatus,\n    sanitizeRequestStatus,\n    ...isTransactionQSValidator,\n  ]),\n  (req, res) => {\n    /* istanbul ignore next */\n    const transactions = getTransactionsForUserContacts(req.user?.id!, req.query);\n\n    const { totalPages, data: paginatedItems } = getPaginatedItems(\n      req.query.page as unknown as number,\n      req.query.limit as unknown as number,\n      transactions\n    );\n\n    res.status(200);\n    res.json({\n      pageData: {\n        page: res.locals.paginate.page,\n        limit: res.locals.paginate.limit,\n        hasNextPages: res.locals.paginate.hasNextPages(totalPages),\n        totalPages,\n      },\n      results: paginatedItems,\n    });\n  }\n);"
+        },
+        {
+          "path": "backend/validators.ts",
+          "start": 53,
+          "end": 90,
+          "excerpt": "export const sanitizeTransactionStatus = sanitizeQuery(\"status\").customSanitizer((value) => {\n  /* istanbul ignore if*/\n  if (includes(value, TransactionStatusValues)) {\n    return value;\n  }\n  return;\n});\n\n// default request status to undefined if not provided\nexport const sanitizeRequestStatus = sanitizeQuery(\"requestStatus\").customSanitizer((value) => {\n  /* istanbul ignore if*/\n  if (includes(value, RequestStatusValues)) {\n    return value;\n  }\n  return;\n});\n\nexport const isTransactionQSValidator = [\n  query(\"status\").isIn(TransactionStatusValues).optional().trim(),\n  query(\"requestStatus\").optional({ checkFalsy: true }).isIn(RequestStatusValues).trim(),\n  query(\"receiverId\").optional({ checkFalsy: true }).isString().trim(),\n  query(\"senderId\").optional({ checkFalsy: true }).isString().trim(),\n  query(\"rangeStartTs\").optional({ checkFalsy: true }).isString().trim(),\n  query(\"rangeEndTs\").optional({ checkFalsy: true }).isString().trim(),\n  query(\"amountMax\").optional({ checkFalsy: true }).isNumeric().trim(),\n  query(\"amountMin\").optional({ checkFalsy: true }).isNumeric().trim(),\n];\n\nexport const isTransactionPayloadValidator = [\n  body(\"transactionType\").isIn([\"payment\", \"request\"]).trim(),\n  body(\"privacyLevel\").optional().isIn(DefaultPrivacyLevelValues).trim(),\n  body(\"source\").optional().isString().trim(),\n  body(\"receiverId\").isString().trim(),\n  body(\"description\").isString().trim(),\n  body(\"amount\").isNumeric().trim().toInt(),\n];\n\nexport const isTransactionPatchValidator = [body(\"requestStatus\").isIn(RequestStatusValues)];"
+        },
+        {
+          "path": "backend/database.ts",
+          "start": 432,
+          "end": 467,
+          "excerpt": "export const getTransactionsForUserByObj = curry((userId: string, query: object) =>\n  flow(getAllTransactionsForUserByObj(userId), uniqBy(\"id\"))(query)\n);\n\nexport const getContactIdsForUser = (userId: string): Contact[\"id\"][] =>\n  flow(getContactsByUserId, map(\"contactUserId\"))(userId);\n\nexport const getTransactionsForUserContacts = (userId: string, query?: object) =>\n  uniqBy(\n    \"id\",\n    flatMap(\n      (contactId) => getTransactionsForUserForApi(contactId, query),\n      getContactIdsForUser(userId)\n    )\n  );\n\nexport const getTransactionIds = (transactions: Transaction[]) => map(\"id\", transactions);\n\nexport const getContactsTransactionIds = (userId: string): Transaction[\"id\"][] =>\n  flow(getTransactionsForUserContacts, getTransactionIds)(userId);\n\nexport const nonContactPublicTransactions = (userId: string): Transaction[] => {\n  const contactsTransactionIds = getContactsTransactionIds(userId);\n  return flow(\n    getAllPublicTransactions,\n    reject((transaction: Transaction) => includes(transaction.id, contactsTransactionIds))\n  )();\n};\n\nexport const getNonContactPublicTransactionsForApi = (userId: string) =>\n  flow(nonContactPublicTransactions, formatTransactionsForApiResponse)(userId);\n\nexport const getPublicTransactionsDefaultSort = (userId: string) => ({\n  contactsTransactions: getTransactionsForUserContacts(userId),\n  publicTransactions: getNonContactPublicTransactionsForApi(userId),\n});"
+        }
+      ]
+    },
+    {
+      "id": "comment_transaction",
+      "title": "Добавить комментарий к операции",
+      "kind": "atomic",
+      "effect": "write",
+      "bindings": [
+        {
+          "method": "POST",
+          "path": "/comments/:transactionId",
+          "inputs": "Параметры: transactionId (path, string, обязателен): Идентификатор существующей транзакции; проверяется через shortid.isValid. Единиц измерения нет.; content (body, string, обязателен): Текст комментария. Проверяется строковый тип, пробелы по краям удаляются. Запрет пустой строки и ограничение длины не заданы.. Ответ: 200 с текстовым телом OK; созданный комментарий не возвращается."
+        }
+      ],
+      "inputs": [
+        {
+          "name": "transaction_id",
+          "type": "string",
+          "description": "Идентификатор доступной пользователю операции.",
+          "required": true
+        },
+        {
+          "name": "content",
+          "type": "string",
+          "description": "Текст комментария.",
+          "required": true
+        }
+      ],
+      "behavior": "Подставить transaction_id в transactionId пути и передать content в теле. Сообщить об успешном добавлении по ответу OK, не выдумывая идентификатор комментария. Предупредить, что участники получат уведомления, в том числе возможно сам автор.",
+      "value": "Позволяет обсудить назначение или детали платежа.",
+      "uncertainty": [
+        "Права доступа к операции не проверяются сервером.",
+        "Поведение при отсутствии операции не определено.",
+        "HTTP-ответ при отсутствии транзакции в обработчике явно не определён.",
+        "Точный формат допустимого shortid определяется библиотекой."
+      ],
+      "evidence": [
+        {
+          "path": "backend/comment-routes.ts",
+          "start": 26,
+          "end": 39,
+          "excerpt": "router.post(\n  \"/:transactionId\",\n  ensureAuthenticated,\n  validateMiddleware([shortIdValidation(\"transactionId\"), isCommentValidator]),\n  (req, res) => {\n    const { transactionId } = req.params;\n    const { content } = req.body;\n\n    /* istanbul ignore next */\n    createComments(req.user?.id!, transactionId, content);\n\n    res.sendStatus(200);\n  }\n);"
+        },
+        {
+          "path": "backend/database.ts",
+          "start": 654,
+          "end": 690,
+          "excerpt": "export const createComment = (userId: string, transactionId: string, content: string): Comment => {\n  const comment = {\n    id: shortid(),\n    uuid: v4(),\n    content,\n    userId,\n    transactionId,\n    createdAt: new Date(),\n    modifiedAt: new Date(),\n  };\n\n  const savedComment = saveComment(comment);\n  return savedComment;\n};\n\nexport const createComments = (userId: string, transactionId: string, content: string) => {\n  const { senderId, receiverId } = getTransactionById(transactionId);\n\n  const comment = createComment(userId, transactionId, content);\n\n  /* istanbul ignore next */\n  if (userId !== senderId || userId !== receiverId) {\n    createCommentNotification(senderId, transactionId, comment.id);\n    createCommentNotification(receiverId, transactionId, comment.id);\n  } else if (userId === senderId) {\n    createCommentNotification(senderId, transactionId, comment.id);\n  } else {\n    createCommentNotification(receiverId, transactionId, comment.id);\n  }\n};\n\nconst saveComment = (comment: Comment): Comment => {\n  db.get(COMMENT_TABLE).push(comment).write();\n\n  // manual lookup after comment created\n  return getCommentById(comment.id);\n};"
+        },
+        {
+          "path": "backend/validators.ts",
+          "start": 90,
+          "end": 96,
+          "excerpt": "export const isTransactionPatchValidator = [body(\"requestStatus\").isIn(RequestStatusValues)];\n\nexport const isTransactionPublicQSValidator = [\n  query(\"order\").optional({ checkFalsy: true }).isIn([\"default\"]),\n];\n\nexport const isCommentValidator = body(\"content\").isString().trim();"
+        }
+      ]
+    },
+    {
+      "id": "like_transaction",
+      "title": "Поставить отметку «нравится» операции",
+      "kind": "atomic",
+      "effect": "write",
+      "bindings": [
+        {
+          "method": "POST",
+          "path": "/likes/:transactionId",
+          "inputs": "Параметры: transactionId (path, string, обязателен): Идентификатор существующей транзакции; проверяется через shortid.isValid. Единиц измерения нет.. Ответ: 200 с текстовым телом OK; созданная отметка и уведомления не возвращаются."
+        }
+      ],
+      "inputs": [
+        {
+          "name": "transaction_id",
+          "type": "string",
+          "description": "Идентификатор доступной пользователю операции.",
+          "required": true
+        }
+      ],
+      "behavior": "Подставить transaction_id в transactionId пути; тело не передавать. Предупредить, что повторный вызов создаёт ещё одну отметку, а не переключает реакцию, и отправляет уведомления участникам.",
+      "value": "Позволяет выразить реакцию на операцию.",
+      "uncertainty": [
+        "Проверки повторной отметки и прав доступа нет.",
+        "Снятие отметки API не предусмотрено.",
+        "Обработка отсутствующей транзакции и соответствующий HTTP-статус в этом обработчике не определены.",
+        "Точный формат допустимого shortid определяется библиотекой."
+      ],
+      "evidence": [
+        {
+          "path": "backend/like-routes.ts",
+          "start": 26,
+          "end": 37,
+          "excerpt": "router.post(\n  \"/:transactionId\",\n  ensureAuthenticated,\n  validateMiddleware([shortIdValidation(\"transactionId\")]),\n  (req, res) => {\n    const { transactionId } = req.params;\n    /* istanbul ignore next */\n    createLikes(req.user?.id!, transactionId);\n\n    res.sendStatus(200);\n  }\n);"
+        },
+        {
+          "path": "backend/database.ts",
+          "start": 608,
+          "end": 643,
+          "excerpt": "export const createLike = (userId: string, transactionId: string): Like => {\n  const like = {\n    id: shortid(),\n    uuid: v4(),\n    userId,\n    transactionId,\n    createdAt: new Date(),\n    modifiedAt: new Date(),\n  };\n\n  const savedLike = saveLike(like);\n  return savedLike;\n};\n\nexport const createLikes = (userId: string, transactionId: string) => {\n  const { senderId, receiverId } = getTransactionById(transactionId);\n\n  const like = createLike(userId, transactionId);\n\n  /* istanbul ignore next */\n  if (userId !== senderId || userId !== receiverId) {\n    createLikeNotification(senderId, transactionId, like.id);\n    createLikeNotification(receiverId, transactionId, like.id);\n  } else if (userId === senderId) {\n    createLikeNotification(senderId, transactionId, like.id);\n  } else {\n    createLikeNotification(receiverId, transactionId, like.id);\n  }\n};\n\nconst saveLike = (like: Like): Like => {\n  db.get(LIKE_TABLE).push(like).write();\n\n  // manual lookup after like created\n  return getLikeById(like.id);\n};"
+        },
+        {
+          "path": "backend/database.ts",
+          "start": 728,
+          "end": 765,
+          "excerpt": "  const notification: LikeNotification = {\n    id: shortid(),\n    uuid: v4(),\n    userId: userId,\n    transactionId: transactionId,\n    likeId: likeId,\n    isRead: false,\n    createdAt: new Date(),\n    modifiedAt: new Date(),\n  };\n\n  saveNotification(notification);\n  return notification;\n};\n\nexport const createCommentNotification = (\n  userId: string,\n  transactionId: string,\n  commentId: string\n): CommentNotification => {\n  const notification: CommentNotification = {\n    id: shortid(),\n    uuid: v4(),\n    userId: userId,\n    transactionId: transactionId,\n    commentId: commentId,\n    isRead: false,\n    createdAt: new Date(),\n    modifiedAt: new Date(),\n  };\n\n  saveNotification(notification);\n  return notification;\n};\n\nconst saveNotification = (notification: NotificationType) => {\n  db.get(NOTIFICATION_TABLE).push(notification).write();\n};"
+        }
+      ]
+    },
+    {
+      "id": "get_comments",
+      "title": "Прочитать комментарии к операции",
+      "kind": "atomic",
+      "effect": "read",
+      "bindings": [
+        {
+          "method": "GET",
+          "path": "/comments/:transactionId",
+          "inputs": "Параметры: transactionId (path, string, обязателен): Идентификатор транзакции; должен проходить shortid.isValid. Единиц измерения нет.. Ответ: 200, объект { comments: [...] }. Комментарии содержат id, uuid, content, userId, transactionId, createdAt и modifiedAt."
+        }
+      ],
+      "inputs": [
+        {
+          "name": "transaction_id",
+          "type": "string",
+          "description": "Идентификатор доступной пользователю операции.",
+          "required": true
+        }
+      ],
+      "behavior": "Подставить transaction_id в transactionId пути. Показать comments с текстом, автором userId и датами, не обещая хронологический порядок.",
+      "value": "Позволяет отдельно открыть обсуждение платежа.",
+      "uncertainty": [
+        "Порядок записей и проверка доступа сервером не предусмотрены.",
+        "Порядок комментариев явно не задан.",
+        "Точный формат допустимого shortid определяется библиотекой."
+      ],
+      "evidence": [
+        {
+          "path": "backend/comment-routes.ts",
+          "start": 12,
+          "end": 23,
+          "excerpt": "router.get(\n  \"/:transactionId\",\n  ensureAuthenticated,\n  validateMiddleware([shortIdValidation(\"transactionId\")]),\n  (req, res) => {\n    const { transactionId } = req.params;\n    const comments = getCommentsByTransactionId(transactionId);\n\n    res.status(200);\n    res.json({ comments });\n  }\n);"
+        },
+        {
+          "path": "backend/database.ts",
+          "start": 647,
+          "end": 666,
+          "excerpt": "export const getCommentBy = (key: string, value: any): Comment => getBy(COMMENT_TABLE, key, value);\nexport const getCommentsByObj = (query: object) => getAllByObj(COMMENT_TABLE, query);\n\nexport const getCommentById = (id: string): Comment => getCommentBy(\"id\", id);\nexport const getCommentsByTransactionId = (transactionId: string) =>\n  getCommentsByObj({ transactionId });\n\nexport const createComment = (userId: string, transactionId: string, content: string): Comment => {\n  const comment = {\n    id: shortid(),\n    uuid: v4(),\n    content,\n    userId,\n    transactionId,\n    createdAt: new Date(),\n    modifiedAt: new Date(),\n  };\n\n  const savedComment = saveComment(comment);\n  return savedComment;"
+        },
+        {
+          "path": "backend/helpers.ts",
+          "start": 98,
+          "end": 125,
+          "excerpt": "export const ensureAuthenticated = (req: Request, res: Response, next: NextFunction) => {\n  if (req.isAuthenticated()) {\n    // @ts-ignore\n    // Map sub to id on req.user\n    if (req.user?.sub) {\n      /* istanbul ignore next */\n      // @ts-ignore\n      set(req.user, \"id\", req.user.sub);\n    }\n    return next();\n  }\n  /* istanbul ignore next */\n  res.status(401).send({\n    error: \"Unauthorized\",\n  });\n};\n\nexport const validateMiddleware = (validations: any[]) => {\n  return async (req: Request, res: Response, next: NextFunction) => {\n    await Promise.all(validations.map((validation: any) => validation.run(req)));\n\n    const errors = validationResult(req);\n    if (errors.isEmpty()) {\n      return next();\n    }\n\n    res.status(422).json({ errors: errors.array() });\n  };"
+        }
+      ]
+    },
+    {
+      "id": "get_likes",
+      "title": "Посмотреть отметки «нравится» операции",
+      "kind": "atomic",
+      "effect": "read",
+      "bindings": [
+        {
+          "method": "GET",
+          "path": "/likes/:transactionId",
+          "inputs": "Параметры: transactionId (path, string, обязателен): Идентификатор транзакции; должен проходить проверку shortid.isValid. Единиц измерения нет.. Ответ: 200, объект { likes: [...] }. Записи содержат id, uuid, userId, transactionId, createdAt и modifiedAt."
+        }
+      ],
+      "inputs": [
+        {
+          "name": "transaction_id",
+          "type": "string",
+          "description": "Идентификатор доступной пользователю операции.",
+          "required": true
+        }
+      ],
+      "behavior": "Подставить transaction_id в transactionId пути. Показать likes с userId авторов и датами. Не приравнивать число записей к числу уникальных участников: API допускает повторные отметки.",
+      "value": "Помогает узнать, кто отреагировал на операцию.",
+      "uncertainty": [
+        "Проверка доступа и порядок записей отсутствуют.",
+        "Порядок записей явно не задан.",
+        "Точный набор допустимых символов и длина идентификатора делегированы библиотеке shortid."
+      ],
+      "evidence": [
+        {
+          "path": "backend/like-routes.ts",
+          "start": 12,
+          "end": 23,
+          "excerpt": "router.get(\n  \"/:transactionId\",\n  ensureAuthenticated,\n  validateMiddleware([shortIdValidation(\"transactionId\")]),\n  (req, res) => {\n    const { transactionId } = req.params;\n    const likes = getLikesByTransactionId(transactionId);\n\n    res.status(200);\n    res.json({ likes });\n  }\n);"
+        },
+        {
+          "path": "backend/database.ts",
+          "start": 600,
+          "end": 639,
+          "excerpt": "// Likes\n\nexport const getLikeBy = (key: string, value: any): Like => getBy(LIKE_TABLE, key, value);\nexport const getLikesByObj = (query: object) => getAllByObj(LIKE_TABLE, query);\n\nexport const getLikeById = (id: string): Like => getLikeBy(\"id\", id);\nexport const getLikesByTransactionId = (transactionId: string) => getLikesByObj({ transactionId });\n\nexport const createLike = (userId: string, transactionId: string): Like => {\n  const like = {\n    id: shortid(),\n    uuid: v4(),\n    userId,\n    transactionId,\n    createdAt: new Date(),\n    modifiedAt: new Date(),\n  };\n\n  const savedLike = saveLike(like);\n  return savedLike;\n};\n\nexport const createLikes = (userId: string, transactionId: string) => {\n  const { senderId, receiverId } = getTransactionById(transactionId);\n\n  const like = createLike(userId, transactionId);\n\n  /* istanbul ignore next */\n  if (userId !== senderId || userId !== receiverId) {\n    createLikeNotification(senderId, transactionId, like.id);\n    createLikeNotification(receiverId, transactionId, like.id);\n  } else if (userId === senderId) {\n    createLikeNotification(senderId, transactionId, like.id);\n  } else {\n    createLikeNotification(receiverId, transactionId, like.id);\n  }\n};\n\nconst saveLike = (like: Like): Like => {\n  db.get(LIKE_TABLE).push(like).write();"
+        },
+        {
+          "path": "backend/helpers.ts",
+          "start": 98,
+          "end": 125,
+          "excerpt": "export const ensureAuthenticated = (req: Request, res: Response, next: NextFunction) => {\n  if (req.isAuthenticated()) {\n    // @ts-ignore\n    // Map sub to id on req.user\n    if (req.user?.sub) {\n      /* istanbul ignore next */\n      // @ts-ignore\n      set(req.user, \"id\", req.user.sub);\n    }\n    return next();\n  }\n  /* istanbul ignore next */\n  res.status(401).send({\n    error: \"Unauthorized\",\n  });\n};\n\nexport const validateMiddleware = (validations: any[]) => {\n  return async (req: Request, res: Response, next: NextFunction) => {\n    await Promise.all(validations.map((validation: any) => validation.run(req)));\n\n    const errors = validationResult(req);\n    if (errors.isEmpty()) {\n      return next();\n    }\n\n    res.status(422).json({ errors: errors.array() });\n  };"
+        }
+      ]
+    },
+    {
+      "id": "get_public_profile",
+      "title": "Открыть публичный профиль участника",
+      "kind": "atomic",
+      "effect": "read",
+      "bindings": [
+        {
+          "method": "GET",
+          "path": "/users/profile/:username",
+          "inputs": "Параметры: username (path, string, обязателен): Имя пользователя для точного поиска по полю username. Дополнительная валидация, нормализация и ограничения допустимых значений в обработчике отсутствуют.. Ответ: 200: user — объект с доступными полями firstName, lastName и avatar. Остальные поля записи не возвращаются."
+        }
+      ],
+      "inputs": [
+        {
+          "name": "username",
+          "type": "string",
+          "description": "Точный логин участника.",
+          "required": true
+        }
+      ],
+      "behavior": "Подставить username в путь. Показать firstName, lastName и avatar из user. Не ожидать баланс или контактные сведения от этого маршрута.",
+      "value": "Помогает проверить личность выбранного участника.",
+      "uncertainty": [
+        "Ответ при неизвестном логине явно не определён.",
+        "Явная обработка отсутствующего пользователя и ответ 404 отсутствуют; результат для ненайденной записи определяется поведением pick из lodash/fp."
+      ],
+      "evidence": [
+        {
+          "path": "backend/user-routes.ts",
+          "start": 72,
+          "end": 79,
+          "excerpt": "router.get(\"/profile/:username\", (req, res) => {\n  const { username } = req.params;\n\n  const user = pick([\"firstName\", \"lastName\", \"avatar\"], getUserByUsername(username));\n\n  res.status(200);\n  res.json({ user });\n});"
+        },
+        {
+          "path": "backend/database.ts",
+          "start": 173,
+          "end": 176,
+          "excerpt": "export const getUserBy = (key: string, value: any) => getBy(USER_TABLE, key, value);\nexport const getUserId = (user: User): string => user.id;\nexport const getUserById = (id: string) => getUserBy(\"id\", id);\nexport const getUserByUsername = (username: string) => getUserBy(\"username\", username);"
+        },
+        {
+          "path": "backend/database.ts",
+          "start": 121,
+          "end": 128,
+          "excerpt": "export const getBy = (entity: keyof DbSchema, key: string, value: any) => {\n  const result = db\n    .get(entity)\n    // @ts-ignore\n    .find({ [`${key}`]: value })\n    .value();\n\n  return result;"
+        }
+      ]
+    },
+    {
+      "id": "list_users",
+      "title": "Посмотреть участников приложения",
+      "kind": "atomic",
+      "effect": "read",
+      "bindings": [
+        {
+          "method": "GET",
+          "path": "/users",
+          "inputs": "Параметров нет. Ответ: 200: объект results с массивом записей пользователей. Обработчик не ограничивает набор полей записей и не удаляет поле password."
+        }
+      ],
+      "inputs": [],
+      "behavior": "Выполнить запрос без параметров. Показать безопасные профильные сведения и идентификаторы из results. Текущий пользователь исключён сервером. Не раскрывать password и ненужные чувствительные поля.",
+      "value": "Позволяет выбрать участника, если поисковый запрос неизвестен.",
+      "uncertainty": [
+        "Пагинация отсутствует; сервер возвращает всех остальных пользователей.",
+        "Полный набор полей ранее сохранённых записей не определяется этим обработчиком."
+      ],
+      "evidence": [
+        {
+          "path": "backend/user-routes.ts",
+          "start": 26,
+          "end": 30,
+          "excerpt": "router.get(\"/\", ensureAuthenticated, (req, res) => {\n  /* istanbul ignore next */\n  const users = removeUserFromResults(req.user?.id!, getAllUsers());\n  res.status(200).json({ results: users });\n});"
+        },
+        {
+          "path": "backend/database.ts",
+          "start": 156,
+          "end": 176,
+          "excerpt": "export const searchUsers = (query: string) => {\n  const items = getAllUsers();\n  return performSearch(\n    items,\n    {\n      keys: [\"firstName\", \"lastName\", \"username\", \"email\", \"phoneNumber\"],\n    },\n    query\n  ) as User[];\n};\n\nexport const removeUserFromResults = (userId: User[\"id\"], results: User[]) =>\n  remove({ id: userId }, results);\n\n// convenience methods\n\n// User\nexport const getUserBy = (key: string, value: any) => getBy(USER_TABLE, key, value);\nexport const getUserId = (user: User): string => user.id;\nexport const getUserById = (id: string) => getUserBy(\"id\", id);\nexport const getUserByUsername = (username: string) => getUserBy(\"username\", username);"
+        },
+        {
+          "path": "backend/database.ts",
+          "start": 104,
+          "end": 104,
+          "excerpt": "export const getAllUsers = () => db.get(USER_TABLE).value();"
+        }
+      ]
+    }
+  ],
+  "coverage_notes": [
+    "Вход, выход, регистрация, пароли, токены, GraphQL Playground и тестовые маршруты намеренно исключены.",
+    "Изменение статуса запроса платежа не предложено: сервер списывает средства даже при rejected и повторном обновлении. Без исправления API нельзя безопасно предложить принятие или отклонение запроса.",
+    "Произвольная операция GraphQL не предложена: точная схема недоступна, а известные действия со счетами покрыты REST API.",
+    "Массовое создание уведомлений исключено как нехарактерная пользовательская задача и действие с обязательным массивом.",
+    "Редактирование баланса и произвольных дополнительных полей не предложено как административное или небезопасное действие.",
+    "Редактирование профиля не включено: маршрут имеет нетипичное групповое требование полей, из-за которого отдельная смена телефона, почты или логина не проходит проверку; безопасное сохранение независимых полей требует более выразительной передачи вложенных данных текущего пользователя.",
+    "Отдельное чтение банковского счёта не предложено: список собственных счетов уже содержит детали, а маршрут чтения по идентификатору не проверяет владельца.",
+    "Условные сценарии защиты от дублей, проверки владельца и проверки разрешённых переходов не предложены: доступный генератор не поддерживает необходимые сравнения, поиск внутри массива и ветвления.",
+    "Для действий по идентификатору необходимо выбирать собственные или доступные пользователю сущности. Отсутствие проверки прав в серверном обработчике не является разрешением на доступ.",
+    "Для создания операций используются целые доллары: сервер обрезает дробную часть перед переводом суммы в центы. Поддержку точных дробных платежей обещать нельзя."
+  ]
+}
