@@ -138,3 +138,11 @@ def test_trace_records_model_and_tool_calls_without_texts(package, tmp_path):
     summary = summarize(tmp_path / "trace.jsonl")
     assert summary["model_calls"] == 2 and summary["tools"]["show_project_board"] == {
         "calls": 1, "not_completed": 1, "seconds": records[1]["seconds"]}
+
+
+def test_whoami_tells_whose_credentials_reach_the_assistant(package):
+    client = TestClient(create_app(identified(package, ScriptedModel(responses=[]), FakeApp({"id": 7}))))
+    assert client.get("/whoami", headers={"cookie": "alice"}).json() == {"user": "alice"}
+    assert client.get("/whoami").status_code == 401
+    anonymous = TestClient(create_app(Settings(package, "http://app.test", ScriptedModel(responses=[]))))
+    assert anonymous.get("/whoami").json() == {"user": None}

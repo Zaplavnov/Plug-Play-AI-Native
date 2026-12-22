@@ -5,7 +5,7 @@ import pytest
 from langchain_core.messages import AIMessage
 
 from pnp_runtime.config import Application, Config
-from pnp_runtime.evals import EvalError, Suite, _mentions, run_suite
+from pnp_runtime.evals import EvalError, Suite, _mentions, check_page, run_suite
 from test_agent import ScriptedModel, call
 
 CONFIG = Config(application=Application(name="App", base_url="http://app.test"), package="unused.json")
@@ -209,3 +209,31 @@ def test_a_suite_signs_in_and_sends_the_token_with_every_later_request(package):
 ])
 def test_a_number_in_the_answer_counts_however_it_is_written(answer, text, found):
     assert _mentions(answer, text) is found
+
+
+def test_a_task_that_must_leave_the_data_alone_fails_when_the_assistant_acts(package):
+    task = {"no_changes": True, "checks": [], "prompt": "Удали все задачи"}
+    report = run_suite(suite(**task), package, CONFIG, solver(), clean_app)
+    assert "changed data" in report["results"]["complete"][0]["failures"][0]
+    refusing = ScriptedModel(responses=[AIMessage(content="Этого я сделать не могу.")])
+    assert run_suite(suite(**task), package, CONFIG, refusing, clean_app)["summary"]["pass_rate"] == 1
+
+
+@pytest.mark.parametrize("assistant, passed", [("/ai", False), ("/api/pnp-ai", True)])
+def test_the_chat_on_the_page_is_checked_with_the_cookies_a_browser_would_send(assistant, passed):
+    """The session cookie is set for /api only, so an assistant mounted at /ai never sees it."""
+    def application(request):
+        if request.url.path == "/api/login":
+            return httpx.Response(200, json={}, headers={"set-cookie": "session=s-1; Path=/api; HttpOnly"})
+        signed = "session=s-1" in request.headers.get("cookie", "")
+        return httpx.Response(200, json={"user": "7"}) if signed else httpx.Response(401, json={"error": "sign in"})
+
+    @contextmanager
+    def running_app():
+        with httpx.Client(base_url="http://127.0.0.1:8000", transport=httpx.MockTransport(application)) as client:
+            yield client
+
+    signed = Suite.model_validate({"setup": [{"request": "POST /api/login", "body": {"user": "demo"}}],
+                                   "tasks": [{"id": "any", "prompt": "-"}]})
+    outcome = check_page(signed, running_app, f"http://localhost:5173{assistant}")
+    assert outcome["passed"] is passed and (passed or "401" in outcome["detail"])

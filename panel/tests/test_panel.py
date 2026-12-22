@@ -38,7 +38,7 @@ def writer(path: Path, document) -> list[str]:
     return [sys.executable, "-c", f"import sys; open({str(path)!r}, 'w').write({text!r}); print('готово')"]
 
 
-def fake_commands(project, stage, *, model, git_url=None):
+def fake_commands(project, stage, *, model, git_url=None, trials=1):
     if stage == "survey":
         return [writer(project.file("survey.json"), SURVEY)]
     if stage == "propose":
@@ -60,8 +60,9 @@ def fake_commands(project, stage, *, model, git_url=None):
         return [writer(project.file("stopped"), "yes")]
     if stage == "evaluate":
         run = lambda passed: {"passed": passed, "failures": [] if passed else ["GET /items: нет товара"], "tools": ["add_item"]}  # noqa: E731
-        measured = {"summary": {"tasks": 2, "trials_per_task": 1, "pass_rate": 0.5, "pass_k": 0.5, "avg_seconds": 3.0},
-                    "results": {"list": [run(True)], "add": [run(False)]}}
+        measured = {"summary": {"tasks": 2, "trials_per_task": trials, "pass_rate": 0.5, "pass_k": 0.5, "avg_seconds": 3.0},
+                    "results": {"list": [run(True)] * trials, "add": [run(False)] * trials},
+                    "page": {"url": "http://127.0.0.1:1/ai", "passed": True, "user": "7", "detail": ""}}
         # Like pnp-eval: the report is written, and the exit code says that a task was not solved.
         return [writer(project.file("eval-report.json"), measured), [sys.executable, "-c", "import sys; sys.exit(1)"]]
     raise AssertionError(stage)
@@ -186,6 +187,12 @@ def test_demo_starts_after_tools_and_patch_and_stops_when_its_inputs_change(pane
     assert state["stages"]["evaluate"]["status"] == "done" and state["summary"]["evaluate"]["pass_rate"] == 0.5
     assert [result["passed"] for result in state["summary"]["evaluate"]["results"]] == [True, False]
     assert state["summary"]["launch"]["url"], "the evaluation leaves the demo running"
+    assert state["summary"]["evaluate"]["page"]["passed"]
+    # Three attempts per task: a task is solved only when every attempt solved it.
+    client.post(f"/api/projects/{pid}/stages/evaluate/run?trials=3")
+    results = finish(client, runner, pid)["summary"]["evaluate"]["results"]
+    assert [(result["passed"], result["solved_runs"]) for result in results] == [(True, 3), (False, 0)]
+    assert client.post(f"/api/projects/{pid}/stages/evaluate/run?trials=9").status_code == 400
     assert state["report"]["assistant"]["tasks"] == 2
 
     state = client.post(f"/api/projects/{pid}/demo/stop").json()

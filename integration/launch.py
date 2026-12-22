@@ -385,13 +385,15 @@ def launch(client, model, snapshot, *, patch, config, widget, workdir, host_port
         for name, text in render(plan, project=project, host_port=port, model_env=model_env,
                                  api_host_port=ports[plan.api_port]).items():
             (workdir / name).write_text(text, encoding="utf-8")
-        failure = start(workdir, plan, port, log=log,
-                        prefix=proxy_prefix(patch.read_text(encoding="utf-8")) or "/ai")
+        prefix = proxy_prefix(patch.read_text(encoding="utf-8")) or "/ai"
+        failure = start(workdir, plan, port, log=log, prefix=prefix)
         if failure is None:
             # A fixed port usually comes with the origin "localhost", so open the page under that name.
             host = "localhost" if port == plan.ui_port and plan.browser_ports else "127.0.0.1"
             return {"status": "running", "url": f"http://{host}:{port}{plan.ui_path}",
-                    "api_url": f"http://127.0.0.1:{ports[plan.api_port]}", "attempts": attempt,
+                    "api_url": f"http://127.0.0.1:{ports[plan.api_port]}",
+                    # The assistant as the page reaches it: the evaluation checks the chat through this address.
+                    "assistant_url": f"http://127.0.0.1:{port}{prefix}", "attempts": attempt,
                     "plan": plan.model_dump(), "repairs": repairs, "notes": plan.notes}
         stage, logs = failure
         log(f"Попытка {attempt} не удалась ({stage}):\n{tail(logs, 15)}")

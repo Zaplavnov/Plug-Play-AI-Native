@@ -185,6 +185,21 @@ def create_app(settings: Settings) -> FastAPI:
             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
         )
 
+    @app.get("/whoami")
+    def whoami(request: Request):
+        """Whose credentials reach the assistant by this route: a check that the chat acts as the signed-in user."""
+        if not settings.identity:
+            return {"user": None}
+        credentials = {name: request.headers[name] for name in FORWARDED_HEADERS if name in request.headers}
+        try:
+            with app_client(credentials) as client:
+                user = _current_user(settings.identity, client)
+        except (httpx.HTTPError, ValueError):
+            return JSONResponse({"error": "the application is unavailable"}, status_code=502)
+        if user is None:
+            return JSONResponse({"error": "sign in to the application first"}, status_code=401)
+        return {"user": user}
+
     @app.get("/health")
     def health():
         return {"status": "ok", "tools": [op.capability_id for op in settings.package.operations]}

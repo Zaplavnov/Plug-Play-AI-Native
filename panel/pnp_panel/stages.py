@@ -27,7 +27,7 @@ def stage_script(name: str, *arguments: str) -> list[str]:
     return ["uv", "run", "--project", str(INTEGRATION), "python", str(INTEGRATION / f"{name}.py"), *arguments]
 
 
-def commands(project: Project, stage: str, *, git_url: str | None = None, model: str) -> list[list[str]]:
+def commands(project: Project, stage: str, *, git_url: str | None = None, model: str, trials: int = 1) -> list[list[str]]:
     repo, out = str(project.repo), lambda name: str(project.file(name))  # noqa: E731
     if stage == "source":
         # No submodules, no local protocols: the URL comes from a web form.
@@ -50,11 +50,13 @@ def commands(project: Project, stage: str, *, git_url: str | None = None, model:
         return [stage_script("launch", "--down", *demo)]
     if stage == "evaluate":
         # Against the running demo: the tasks are rehearsed on it, then given to the assistant.
-        api = ["--base-url", project.read_json("demo/launch.json")["api_url"]]
+        launched = project.read_json("demo/launch.json")
+        api = ["--base-url", launched["api_url"]]
+        page = ["--assistant-url", launched["assistant_url"]] if launched.get("assistant_url") else []
         return [stage_script("tasks", out("survey.json"), out("catalog.approved.json"), "--model", model, *api,
                              "--output", out("evals.yaml")),
                 ["uv", "run", "--project", str(REPOSITORY / "runtime"), "pnp-eval", out("pnp.yaml"), out("evals.yaml"),
-                 *api, "--output", out("eval-report.json")]]
+                 *api, *page, "--trials", str(trials), "--output", out("eval-report.json")]]
     raise ProjectError(f"Этап {stage} не запускается командой.")
 
 

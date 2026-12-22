@@ -369,7 +369,10 @@ async function draw(project) {
 
   body.evaluate.push(el('p', {textContent: 'Модель пишет по задаче на каждую разрешённую возможность: просьба пользователя, нужные данные и состояние приложения, по которому видно, что просьба выполнена. Каждая задача сначала проверяется на запущенном демо, потом её решает ассистент.'}));
   const running = done('launch') && project.summary.launch;
-  body.evaluate.push(el('div', {className: 'row'}, runButton(project, 'evaluate', done('evaluate') ? 'Оценить заново' : 'Оценить ассистента', running && !busy),
+  const thrice = el('button', {className: 'secondary', textContent: 'Три попытки на задачу', disabled: !running || busy,
+                               title: 'Показывает, решает ли ассистент задачу стабильно, а не один раз'});
+  thrice.onclick = () => act(thrice, () => api(`/api/projects/${project.id}/stages/evaluate/run?trials=3`, {method: 'POST'}));
+  body.evaluate.push(el('div', {className: 'row'}, runButton(project, 'evaluate', done('evaluate') ? 'Оценить заново' : 'Оценить ассистента', running && !busy), thrice,
     running ? null : el('span', {className: 'muted', textContent: 'Нужно запущенное демо.'})));
   if (project.summary.evaluate) body.evaluate.push(...evaluateBody(project));
 
@@ -429,16 +432,23 @@ const solved = (evaluation) => evaluation.results.filter((result) => result.pass
 
 function evaluateBody(project) {
   const evaluation = project.summary.evaluate;
+  const trials = evaluation.trials_per_task;
+  const page = evaluation.page;
   return [
     el('p', {}, el('b', {textContent: `Решено ${solved(evaluation)} из ${evaluation.tasks} задач`}),
-      ` (${Math.round(evaluation.pass_rate * 100)}%), в среднем ${evaluation.avg_seconds} с на задачу. `,
+      trials > 1 ? ` во всех ${trials} попытках; попыток решено ${Math.round(evaluation.pass_rate * 100)}%` : ` (${Math.round(evaluation.pass_rate * 100)}%)`,
+      `, в среднем ${evaluation.avg_seconds} с на попытку. `,
       el('a', {href: `/api/projects/${project.id}/files/evals.yaml`, textContent: 'Задачи'}), ' · ',
       el('a', {href: `/api/projects/${project.id}/files/eval-report.json`, textContent: 'полный отчёт'})),
+    page ? el('p', {className: page.passed ? 'muted' : 'error', textContent: page.passed
+      ? 'Чат на странице действует от имени вошедшего пользователя: проверено через адрес, по которому к ассистенту обращается страница.'
+      : `Чат на странице не узнаёт вошедшего пользователя (${page.detail}). Учётные данные не доходят до ассистента: проверьте путь cookie и заголовки в патче.`}) : null,
     el('div', {className: 'scroll'}, el('table', {}, el('tr', {}, el('th', {textContent: 'Задача'}), el('th', {textContent: 'Итог'}),
       el('th', {textContent: 'Вызванные инструменты'}), el('th', {textContent: 'Что не сошлось'})),
       evaluation.results.map((result) => el('tr', {},
         el('td', {textContent: result.task}),
-        el('td', {textContent: result.passed ? 'решена' : 'не решена', style: `color:${result.passed ? 'var(--ok)' : 'var(--bad)'}`}),
+        el('td', {textContent: (result.passed ? 'решена' : 'не решена') + (trials > 1 ? ` (${result.solved_runs} из ${trials})` : ''),
+                  style: `color:${result.passed ? 'var(--ok)' : 'var(--bad)'}`}),
         el('td', {className: 'muted', textContent: result.tools.join(', ')}),
         el('td', {className: 'muted', textContent: result.failures.join('; ')}))))),
   ];

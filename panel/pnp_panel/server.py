@@ -63,9 +63,13 @@ def overview(project: Project) -> dict:
     if project.file("eval-report.json").exists():
         evaluation = project.read_json("eval-report.json")
         summary["evaluate"] = {
-            **{key: evaluation["summary"][key] for key in ("tasks", "pass_rate", "avg_seconds")},
-            "results": [{"task": task, "passed": runs[0]["passed"], "failures": runs[0]["failures"],
+            **{key: evaluation["summary"][key] for key in ("tasks", "trials_per_task", "pass_rate", "pass_k", "avg_seconds")},
+            # A task counts as solved when every attempt solved it; what went wrong comes from the first that did not.
+            "results": [{"task": task, "passed": all(run["passed"] for run in runs),
+                         "solved_runs": sum(run["passed"] for run in runs),
+                         "failures": next((run["failures"] for run in runs if not run["passed"]), []),
                          "tools": runs[0]["tools"]} for task, runs in evaluation["results"].items()],
+            "page": evaluation.get("page"),
         }
     try:
         report = quality.report(project.root)
@@ -149,7 +153,7 @@ def create_app(workspace: Path, runner: Runner | None = None) -> FastAPI:
         return overview(project)
 
     @app.post("/api/projects/{project_id}/stages/{stage}/run", status_code=202)
-    def run_stage(project_id: str, stage: str):
+    def run_stage(project_id: str, stage: str, trials: int = 1):
         project = find(project_id)
         # What a stage is built on. The patch needs only the code; the demo needs the tools and the patch.
         needs = {"survey": ["source"], "propose": ["survey"], "generate": ["approve"], "patch": ["source"],
@@ -161,7 +165,9 @@ def create_app(workspace: Path, runner: Runner | None = None) -> FastAPI:
             raise HTTPException(400, "Сначала завершите предыдущие этапы.")
         if stage == "evaluate" and not project.file("demo/launch.json").exists():
             raise HTTPException(400, "Оценка идёт на запущенном демо: запустите его на предыдущем шаге.")
-        guarded(lambda: runner.start(project, stage))
+        if not 1 <= trials <= 5:
+            raise HTTPException(400, "Попыток на задачу может быть от одной до пяти.")
+        guarded(lambda: runner.start(project, stage, **({"trials": trials} if stage == "evaluate" else {})))
         return overview(project)
 
     @app.post("/api/projects/{project_id}/cancel")
