@@ -11,7 +11,8 @@ import pytest
 sys.path.insert(0, str(Path(__file__).parents[1]))
 
 from discover import Snapshot  # noqa: E402
-from generate import generate, runtime_config  # noqa: E402
+from generate import check_usage, generate, runtime_config  # noqa: E402
+from manifest import Operations  # noqa: E402
 from propose import propose  # noqa: E402
 from survey import survey  # noqa: E402
 
@@ -203,6 +204,7 @@ def test_survey_accepts_routes_of_a_mounted_router(tmp_path):
 def test_generation_rejects_an_update_that_sends_nothing_and_allows_clearing(surveyed):
     patch = {**action("update_task", "PATCH", "/api/tasks/:id", "write")}
     patch["evidence"][0]["excerpt"] = "app.patch('/api/tasks/:id')"
+    patch["parameters"] = [TASK_ID, {**TASK_ID, "name": "note", "location": "body", "type": "string", "required": False}]
     surveyed["actions"].append(patch)
     clear = {"id": "clear_task_note", "title": "Очистить заметку", "kind": "atomic", "uses": ["update_task"],
              "inputs": [{"name": "task_id", "type": "integer", "description": "Задача.", "required": True}],
@@ -218,6 +220,11 @@ def test_generation_rejects_an_update_that_sends_nothing_and_allows_clearing(sur
     published = generate(client, "m", catalog, workers=1).operations[0]
     assert "must send a body" in client.requests[1][-1]["content"]
     assert published.steps[0].body["note"].value is None
+
+    # A route without body fields, such as PATCH /tasks/:id/complete, is called with no body.
+    bodiless = {"capability_id": "x", "inputs": {"task_id": {"type": "integer", "description": "Задача."}}, "steps": [{**step("go", "PATCH", "/api/tasks/:id/complete")}]}
+    check_usage(Operations.model_validate({"operations": [bodiless]}).operations[0],
+                {"bindings": [{"method": "PATCH", "path": "/api/tasks/:id/complete", "inputs": "Параметры: id (path, integer)"}]})
 
 
 def test_proposals_name_the_who_am_i_request_and_the_config_carries_it(surveyed):

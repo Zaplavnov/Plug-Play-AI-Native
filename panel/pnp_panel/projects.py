@@ -12,7 +12,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 # The workflow in the order the developer goes through it.
-STAGES = ("source", "survey", "propose", "approve", "generate", "patch", "launch")
+STAGES = ("source", "survey", "propose", "approve", "generate", "patch", "launch", "evaluate")
 MAX_ARCHIVE_BYTES = 200 * 1024 * 1024
 GIT_URL = re.compile(r"^https://[A-Za-z0-9.-]+(:\d+)?/[A-Za-z0-9._~/-]+$")
 
@@ -74,6 +74,7 @@ class Project:
             "generate": ["package.json", "package.approved.json", "pnp.yaml"],
             "patch": ["assistant.patch"],
             "launch": ["demo/launch.json"],
+            "evaluate": ["evals.yaml", "eval-report.json"],
         }
         # The patch is made from the code alone, so new proposals or tools leave it valid.
         chain = [name for name in STAGES if name != "patch"] if stage not in {"source", "patch"} else STAGES

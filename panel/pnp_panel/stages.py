@@ -48,6 +48,13 @@ def commands(project: Project, stage: str, *, git_url: str | None = None, model:
                              "--model", model, *demo)]
     if stage == "stop":
         return [stage_script("launch", "--down", *demo)]
+    if stage == "evaluate":
+        # Against the running demo: the tasks are rehearsed on it, then given to the assistant.
+        api = ["--base-url", project.read_json("demo/launch.json")["api_url"]]
+        return [stage_script("tasks", out("survey.json"), out("catalog.approved.json"), "--model", model, *api,
+                             "--output", out("evals.yaml")),
+                ["uv", "run", "--project", str(REPOSITORY / "runtime"), "pnp-eval", out("pnp.yaml"), out("evals.yaml"),
+                 *api, "--output", out("eval-report.json")]]
     raise ProjectError(f"Этап {stage} не запускается командой.")
 
 
@@ -105,9 +112,11 @@ class Runner:
         if stage != "source" and not self.model:
             raise ProjectError("Не задана модель: запустите панель с переменной OPENAI_MODEL.")
         lines = self.build(project, stage, model=self.model, **options)
-        if stage != "launch":
+        if stage not in {"launch", "evaluate"}:
             self.stop_demo(project)  # the demo was built from results that are about to change
         project.reset_after(stage)
+        if stage == "evaluate":
+            project.file("eval-report.json").unlink(missing_ok=True)
         project.update(stage, status="running", error=None, started=now(), finished=None)
         thread = threading.Thread(target=self._run, args=(project, stage, lines), daemon=True)
         self.threads[project.id] = thread
@@ -126,7 +135,8 @@ class Runner:
                     if project.id in self.cancelled:
                         error = "Этап остановлен."
                         break
-                    if code:
+                    # pnp-eval exits with 1 when the assistant failed a task: that is a result, not a broken stage.
+                    if code and not (stage == "evaluate" and project.file("eval-report.json").exists()):
                         error = explain(stage, last_line(project.log(stage)) or f"Команда завершилась с кодом {code}.")
                         break
             if not error and stage == "generate":
@@ -166,11 +176,16 @@ def explain(stage: str, error: str) -> str:
     if stage == "source":
         return ("Не удалось получить код: проверьте ссылку и что репозиторий открыт для чтения без входа. "
                 "Удалите это приложение и подключите его заново.")
+    if stage == "evaluate" and ("HTTP 401" in error or "HTTP 403" in error):
+        return ("Приложение требует входа, а оценка из панели пока работает только без него: "
+                f"добавьте вход в evals.yaml и запустите pnp-eval вручную. ({error})")
     if any(sign in error for sign in ("Connection error", "APIConnectionError", "401", "invalid_api_key")):
         return f"Модель недоступна: проверьте OPENAI_BASE_URL и OPENAI_API_KEY, с которыми запущена панель. ({error})"
     return error
 
 
 def last_line(path: Path) -> str:
-    lines = [line.strip() for line in path.read_text(encoding="utf-8", errors="replace").splitlines() if line.strip()]
+    # A stage ends its log with what it spent on the model; the reason of a failure is the line before.
+    lines = [line.strip() for line in path.read_text(encoding="utf-8", errors="replace").splitlines()
+             if line.strip() and not line.startswith("Расход модели:")]
     return lines[-1][:500] if lines else ""

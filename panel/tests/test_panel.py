@@ -58,6 +58,12 @@ def fake_commands(project, stage, *, model, git_url=None):
         return [writer(project.file("demo/compose.json"), {}), writer(project.file("demo/launch.json"), launched)]
     if stage == "stop":
         return [writer(project.file("stopped"), "yes")]
+    if stage == "evaluate":
+        run = lambda passed: {"passed": passed, "failures": [] if passed else ["GET /items: нет товара"], "tools": ["add_item"]}  # noqa: E731
+        measured = {"summary": {"tasks": 2, "trials_per_task": 1, "pass_rate": 0.5, "pass_k": 0.5, "avg_seconds": 3.0},
+                    "results": {"list": [run(True)], "add": [run(False)]}}
+        # Like pnp-eval: the report is written, and the exit code says that a task was not solved.
+        return [writer(project.file("eval-report.json"), measured), [sys.executable, "-c", "import sys; sys.exit(1)"]]
     raise AssertionError(stage)
 
 
@@ -175,8 +181,17 @@ def test_demo_starts_after_tools_and_patch_and_stops_when_its_inputs_change(pane
     assert state["stages"]["patch"]["status"] == "done"
 
     run("launch")
+    # A task the assistant did not solve is a result of the evaluation, not a failure of the step.
+    state = run("evaluate")
+    assert state["stages"]["evaluate"]["status"] == "done" and state["summary"]["evaluate"]["pass_rate"] == 0.5
+    assert [result["passed"] for result in state["summary"]["evaluate"]["results"]] == [True, False]
+    assert state["summary"]["launch"]["url"], "the evaluation leaves the demo running"
+    assert state["report"]["assistant"]["tasks"] == 2
+
     state = client.post(f"/api/projects/{pid}/demo/stop").json()
     assert state["stages"]["launch"]["status"] == "pending" and "launch" not in state["summary"]
+    # Without a running demo there is nothing to evaluate against.
+    assert client.post(f"/api/projects/{pid}/stages/evaluate/run").status_code == 400
 
 
 def test_running_stage_can_be_stopped(panel, monkeypatch):

@@ -4,6 +4,7 @@
 """
 
 import argparse
+import importlib.util
 import os
 from pathlib import Path
 
@@ -13,7 +14,12 @@ from fastapi.responses import FileResponse, PlainTextResponse
 from pydantic import BaseModel
 
 from .projects import STAGES, Project, ProjectError, Projects, check_git_url, name_from_url, now, unpack_archive
-from .stages import Runner, save_approval
+from .stages import INTEGRATION, Runner, save_approval
+
+# The quality report is a script of the integration project that needs nothing but its own file.
+_spec = importlib.util.spec_from_file_location("pnp_report", INTEGRATION / "report.py")
+quality = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(quality)
 
 STATIC = Path(__file__).parent / "static"
 MAX_UPLOAD_BYTES = 100 * 1024 * 1024
@@ -44,7 +50,20 @@ def overview(project: Project) -> dict:
     if project.file("demo/launch.json").exists():
         launch = project.read_json("demo/launch.json")
         summary["launch"] = {key: launch[key] for key in ("url", "attempts", "notes", "repairs")}
-    return {**state, "summary": summary}
+    if project.file("eval-report.json").exists():
+        evaluation = project.read_json("eval-report.json")
+        summary["evaluate"] = {
+            **{key: evaluation["summary"][key] for key in ("tasks", "pass_rate", "avg_seconds")},
+            "results": [{"task": task, "passed": runs[0]["passed"], "failures": runs[0]["failures"],
+                         "tools": runs[0]["tools"]} for task, runs in evaluation["results"].items()],
+        }
+    try:
+        report = quality.report(project.root)
+        for step in report["funnel"]:
+            del step["requests"]  # the page shows counts and what was lost, not the full lists
+    except (OSError, ValueError, KeyError, TypeError):
+        report = None  # a stage is writing its file right now; the next poll will read it whole
+    return {**state, "summary": summary, "report": report}
 
 
 def create_app(workspace: Path, runner: Runner | None = None) -> FastAPI:
@@ -124,12 +143,14 @@ def create_app(workspace: Path, runner: Runner | None = None) -> FastAPI:
         project = find(project_id)
         # What a stage is built on. The patch needs only the code; the demo needs the tools and the patch.
         needs = {"survey": ["source"], "propose": ["survey"], "generate": ["approve"], "patch": ["source"],
-                 "launch": ["generate", "patch"]}
+                 "launch": ["generate", "patch"], "evaluate": ["launch"]}
         if stage not in needs:
             raise HTTPException(404, "Такого этапа нет.")
         stages = project.state["stages"]
         if any(stages[name]["status"] != "done" for name in needs[stage]):
             raise HTTPException(400, "Сначала завершите предыдущие этапы.")
+        if stage == "evaluate" and not project.file("demo/launch.json").exists():
+            raise HTTPException(400, "Оценка идёт на запущенном демо: запустите его на предыдущем шаге.")
         guarded(lambda: runner.start(project, stage))
         return overview(project)
 
@@ -216,7 +237,7 @@ def create_app(workspace: Path, runner: Runner | None = None) -> FastAPI:
     def download(project_id: str, name: str):
         project = find(project_id)
         if name not in {"survey.json", "catalog.json", "approval.yaml", "package.approved.json", "pnp.yaml",
-                        "assistant.patch"} or not project.file(name).exists():
+                        "assistant.patch", "evals.yaml", "eval-report.json"} or not project.file(name).exists():
             raise HTTPException(404, "Файла нет.")
         return FileResponse(project.file(name), filename=name)
 

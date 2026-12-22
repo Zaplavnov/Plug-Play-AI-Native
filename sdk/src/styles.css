@@ -5,6 +5,8 @@
   --pnp-muted: #6b7280;
   --pnp-border: #e5e7eb;
   --pnp-soft: #f3f4f6;
+  /* The widget keeps its own light look inside a dark application: native scrollbars and inputs included. */
+  color-scheme: light;
   position: fixed;
   right: 20px;
   bottom: 20px;

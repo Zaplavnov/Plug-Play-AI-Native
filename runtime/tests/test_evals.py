@@ -151,3 +151,50 @@ def test_application_can_start_in_the_clean_workdir(tmp_path):
     with app_process(process, tmp_path) as client:
         started_in = client.get("/").text
     assert "pnp-eval-" in started_in and str(tmp_path) not in started_in
+
+
+def test_a_suite_for_a_running_application_names_its_data_with_a_token_of_the_trial(package):
+    """Without a restart between trials the data of one trial must not satisfy the checks of another."""
+    tracker = TinyTracker()
+
+    @contextmanager
+    def running_app():
+        with httpx.Client(base_url="http://app.test", transport=httpx.MockTransport(tracker)) as client:
+            yield client
+
+    running = Suite.model_validate({"tasks": [{
+        "id": "complete", "prompt": "Заверши задачу «Демо {run}»",
+        "setup": [{"request": "POST /api/tasks", "body": {"title": "Демо {run}"}, "save": "task"}],
+        "checks": [{"request": "GET /api/tasks/{task.id}", "equals": {"title": "Демо {run}"}}],
+    }]})
+    report = run_suite(running, package, CONFIG, ScriptedModel(responses=[AIMessage(content="готово")] * 2),
+                       running_app, trials=2)
+    assert report["summary"]["pass_rate"] == 1
+    titles = [task["title"] for task in tracker.tasks.values()]
+    assert len(set(titles)) == 2 and all(title.startswith("Демо ") for title in titles)
+
+
+def test_a_suite_signs_in_and_sends_the_token_with_every_later_request(package):
+    seen, tracker = [], TinyTracker()
+
+    def application(request):
+        seen.append((request.url.path, request.headers.get("authorization")))
+        if request.url.path == "/login":
+            return httpx.Response(200, json={"token": "t-1"})
+        return tracker(request) if request.headers.get("authorization") == "Bearer t-1" else httpx.Response(401)
+
+    @contextmanager
+    def running_app():
+        with httpx.Client(base_url="http://app.test", transport=httpx.MockTransport(application)) as client:
+            yield client
+
+    signed = Suite.model_validate({
+        "setup": [{"request": "POST /login", "body": {"user": "demo"}, "save": "login"}],
+        "headers": {"Authorization": "Bearer {login.token}"},
+        "tasks": [{"id": "read", "prompt": "Что с задачей {task.id}?",
+                   "setup": [{"request": "POST /api/tasks", "body": {"title": "Демо"}, "save": "task"}],
+                   "checks": [{"request": "GET /api/tasks/{task.id}", "equals": {"title": "Демо"}}]}],
+    })
+    report = run_suite(signed, package, CONFIG, ScriptedModel(responses=[AIMessage(content="в работе")]), running_app)
+    assert report["summary"]["pass_rate"] == 1
+    assert seen[0] == ("/login", None) and all(header == "Bearer t-1" for _, header in seen[1:])

@@ -5,9 +5,13 @@ requires-python = ">=3.11"
 dependencies = [
   "langgraph>=1,<2",
   "openai>=2,<3",
+  "pnp-runtime",
   "pydantic>=2,<3",
   "pyyaml>=6",
 ]
+
+[tool.uv.sources]
+pnp-runtime = { path = "../runtime", editable = true }
 
 [dependency-groups]
 dev = ["pytest>=8"]

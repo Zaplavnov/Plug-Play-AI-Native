@@ -107,3 +107,32 @@ def test_supervisor_gives_up_after_the_allowed_attempts(repo, tmp_path, monkeypa
     with pytest.raises(ValueError, match="не запустилось за 2"):
         launch.launch(Script(PLAN, PLAN), "m", Snapshot(repo, "HEAD"), patch=repo / "package.json", config=None, widget=None,
                       workdir=tmp_path, host_port=8730, model_env={}, attempts=2, log=lambda line: None)
+
+
+def test_a_database_runs_beside_the_application_and_is_healthy_before_it_starts(repo):  # noqa: F811
+    services = [{"kind": "mongo", "name": "mongo", "env": {}},
+                {"kind": "postgres", "name": "db", "env": {"POSTGRES_PASSWORD": "demo"}}]
+    checked = launch.check_plan(Snapshot(repo, "HEAD"), plan(services=services))
+    document = json.loads(launch.render(checked, project="p", host_port=5000, model_env={})["compose.json"])
+    assert document["services"]["mongo"]["image"] == "mongo:7"
+    assert document["services"]["db"]["environment"] == {"POSTGRES_PASSWORD": "demo"}
+    assert document["services"]["app"]["depends_on"]["db"] == {"condition": "service_healthy"}
+    for bad in ([{"kind": "mongo", "name": "runtime", "env": {}}], [{"kind": "oracle", "name": "db", "env": {}}]):
+        with pytest.raises(ValueError):
+            launch.check_plan(Snapshot(repo, "HEAD"), plan(services=bad))
+
+
+def test_the_api_is_published_for_the_evaluation_unless_the_page_port_already_serves_it(repo):  # noqa: F811
+    checked = launch.check_plan(Snapshot(repo, "HEAD"), plan())
+    document = json.loads(launch.render(checked, project="p", host_port=5000, model_env={}, api_host_port=5001)["compose.json"])
+    assert document["services"]["app"]["ports"] == ["127.0.0.1:5000:5173", "127.0.0.1:5001:1717"]
+    same = launch.check_plan(Snapshot(repo, "HEAD"), plan(api_port=5173))
+    assert same.published(5000, 5001) == {5173: 5000}
+
+
+def test_the_outcome_of_a_launch_is_kept_for_the_report(tmp_path):
+    import time
+
+    launch.remember(tmp_path, time.monotonic() - 90, started=True, attempts=2, failed_at=["ready"])
+    kept = json.loads((tmp_path / "launch-report.json").read_text())
+    assert kept["started"] is True and kept["attempts"] == 2 and 89 <= kept["seconds"] <= 92

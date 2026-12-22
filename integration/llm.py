@@ -1,5 +1,6 @@
 """Shared plumbing of the workflow stages: a model that explores a Git snapshot and returns checked JSON."""
 
+import atexit
 import json
 import sys
 import time
@@ -16,11 +17,26 @@ def strip_fence(text):
     return text
 
 
+# What the stage spent on the model; printed once at exit for report.py to pick up from the stage log.
+USAGE = {"requests": 0, "input_tokens": 0, "output_tokens": 0}
+
+
+@atexit.register
+def print_usage():
+    if USAGE["requests"]:
+        print(f"Расход модели: {json.dumps(USAGE)}", file=sys.stderr, flush=True)
+
+
 def ask(client, model, messages, **options):
     """One model call; a transient failure of the provider is retried."""
     for attempt in range(4):
         try:
-            return client.chat.completions.create(model=model, messages=messages, **options).choices[0].message
+            response = client.chat.completions.create(model=model, messages=messages, **options)
+            usage = getattr(response, "usage", None)  # not every provider reports it
+            USAGE["requests"] += 1
+            USAGE["input_tokens"] += getattr(usage, "prompt_tokens", 0) or 0
+            USAGE["output_tokens"] += getattr(usage, "completion_tokens", 0) or 0
+            return response.choices[0].message
         except (APIConnectionError, APIStatusError) as error:
             status = getattr(error, "status_code", None)
             if attempt == 3 or (status is not None and status < 500 and status != 429):

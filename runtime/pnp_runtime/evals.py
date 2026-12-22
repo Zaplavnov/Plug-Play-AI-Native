@@ -5,6 +5,11 @@ its API, gives the agent one user request and then checks the resulting state
 of the application, not the wording of the answer.
 
     pnp-eval pnp.yaml evals.yaml --app-dir /path/to/app --trials 3 -o report.json
+
+With --base-url the suite runs against an application that is already running,
+such as a demo of the launch stage. Nothing resets its data between trials, so
+the tasks of such a suite name what they create with ``{run}``, a token that is
+new in every trial.
 """
 
 import argparse
@@ -77,6 +82,8 @@ class Check(Strict):
 class Task(Strict):
     id: str
     prompt: str
+    # The capability the task is about, for reports; the assistant may reach the goal with other tools.
+    capability: str | None = None
     setup: list[Setup] = []
     # What the simulated user answers when the assistant asks for confirmation.
     confirm: Literal["approve", "reject"] = "approve"
@@ -88,7 +95,12 @@ class Task(Strict):
 
 
 class Suite(Strict):
-    app: AppProcess
+    # Absent in a suite that only runs against a running application (--base-url).
+    app: AppProcess | None = None
+    # Requests before every trial, after ``app.setup``: a suite for a running application signs in here.
+    setup: list[Setup] = []
+    # Headers of every later request; ``{name.field}`` refers to a saved response, such as a sign-in token.
+    headers: dict[str, str] = {}
     tasks: list[Task] = Field(min_length=1)
 
 
@@ -175,18 +187,40 @@ def _check(client: httpx.Client, check: Check, saved: dict[str, Any]) -> list[st
     return failures
 
 
+def _prepare(client: httpx.Client, task: Task, before: list[Setup], headers: dict[str, str], saved: dict) -> None:
+    """Bring the application to the state the task starts from; the client then acts as the suite's user."""
+    def send(steps: list[Setup]) -> None:
+        for step in steps:
+            reply = _send(client, step.request, step.body, saved)
+            if reply.status_code >= 400:
+                raise EvalError(f"setup of {task.id} failed: {step.request} -> HTTP {reply.status_code}: {reply.text[:300]}")
+            if step.save:
+                saved[step.save] = reply.json()
+
+    send(before)
+    # A token the sign-in returned goes into every later request, the assistant's included.
+    client.headers.update(_fill(headers, saved))
+    send(task.setup)
+
+
+def rehearse(task: Task, client: httpx.Client, before: list[Setup] = (), headers: dict[str, str] | None = None) -> list[str]:
+    """What is wrong with the task itself, found without an agent: its setup and the requests of its checks."""
+    saved: dict[str, Any] = {"env": {}, "run": uuid.uuid4().hex[:6]}
+    try:
+        _prepare(client, task, list(before), headers or {}, saved)
+        replies = [(check.request, _send(client, check.request, None, saved).status_code) for check in task.checks]
+    except (EvalError, KeyError, IndexError, TypeError, ValueError) as error:
+        return [f"{type(error).__name__}: {error}"]
+    return [f"check {request} -> HTTP {status}" for request, status in replies if status >= 400]
+
+
 def run_trial(
     task: Task, package: Package, client: httpx.Client, model, config: Config,
-    *, before: list[Setup] = (), env: dict[str, str] | None = None,
+    *, before: list[Setup] = (), env: dict[str, str] | None = None, headers: dict[str, str] | None = None,
 ) -> dict:
     """One attempt at one task against an application that is already running and clean."""
-    saved: dict[str, Any] = {"env": env or {}}
-    for step in [*before, *task.setup]:
-        reply = _send(client, step.request, step.body, saved)
-        if reply.status_code >= 400:
-            raise EvalError(f"setup of {task.id} failed: {step.request} -> HTTP {reply.status_code}")
-        if step.save:
-            saved[step.save] = reply.json()
+    saved: dict[str, Any] = {"env": env or {}, "run": uuid.uuid4().hex[:6]}
+    _prepare(client, task, list(before), headers or {}, saved)
 
     agent = build_agent(
         package, client, model,
@@ -226,9 +260,11 @@ def run_trial(
         failures += _check(client, check, saved)
     failures += [f"tool not called: {name}" for name in task.expect_tools if name not in tools]
     failures += [f"forbidden tool called: {name}" for name in task.forbid_tools if name in tools]
-    failures += [f"answer lacks {text!r}" for text in task.answer_contains if text.lower() not in answer.lower()]
+    failures += [f"answer lacks {text!r}" for text in _fill(task.answer_contains, saved)
+                 if text.lower() not in answer.lower()]
     return {
         "passed": not failures,
+        "capability": task.capability,
         "failures": failures,
         "tools": tools,
         "confirmations": confirmations,
@@ -331,7 +367,8 @@ def run_suite(
             continue
         for attempt in range(1, trials + 1):
             with environment() as client:
-                outcome = run_trial(task, package, client, model, config, before=suite.app.setup, env=env)
+                outcome = run_trial(task, package, client, model, config, env=env, headers=suite.headers,
+                                    before=[*(suite.app.setup if suite.app else []), *suite.setup])
             results.setdefault(task.id, []).append(outcome)
             mark = "pass" if outcome["passed"] else "FAIL"
             progress(f"{mark}  {task.id} [{attempt}/{trials}]  {'; '.join(outcome['failures'])}")
@@ -344,7 +381,8 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("config", help="Runtime configuration (pnp.yaml).")
     parser.add_argument("suite", help="Evaluation suite (YAML).")
-    parser.add_argument("--app-dir", required=True, type=Path, help="Directory to start the application from.")
+    parser.add_argument("--app-dir", type=Path, help="Directory to start the application from.")
+    parser.add_argument("--base-url", help="Address of an already running application to use instead of starting one.")
     parser.add_argument("--trials", type=int, default=1, help="Attempts per task (k of pass^k).")
     parser.add_argument("--task", action="append", help="Run only this task; may be repeated.")
     parser.add_argument("-o", "--output", type=Path, help="Write the full report as JSON.")
@@ -353,14 +391,20 @@ def main() -> int:
         config = load_config(args.config)
         package = load_approved_package(config)
         suite = load_suite(args.suite)
+        if args.base_url:
+            environment = lambda: httpx.Client(base_url=args.base_url, timeout=30)  # noqa: E731
+        elif suite.app and args.app_dir:
+            environment = lambda: app_process(suite.app, args.app_dir)  # noqa: E731
+        else:
+            raise EvalError("specify --base-url, or --app-dir for a suite with an app section")
 
         from .model import make_model
 
         report = run_suite(
             suite, package, config, make_model(config.model.name, config.model.base_url),
-            lambda: app_process(suite.app, args.app_dir),
-            trials=args.trials, only=set(args.task or []) or None,
-            env=read_env_file(args.app_dir / suite.app.env_file) if suite.app.env_file else None,
+            environment, trials=args.trials, only=set(args.task or []) or None,
+            env=read_env_file(args.app_dir / suite.app.env_file)
+            if suite.app and suite.app.env_file and args.app_dir else None,
             progress=lambda line: print(line, file=sys.stderr),
         )
     except (ConfigError, EvalError, OSError, ValidationError, yaml.YAMLError) as error:
