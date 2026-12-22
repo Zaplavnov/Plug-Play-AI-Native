@@ -133,6 +133,12 @@ def create_app(workspace: Path, runner: Runner | None = None) -> FastAPI:
         guarded(lambda: runner.start(project, stage))
         return overview(project)
 
+    @app.post("/api/projects/{project_id}/cancel")
+    def cancel(project_id: str):
+        project = find(project_id)
+        guarded(lambda: runner.cancel(project))
+        return overview(project)
+
     @app.get("/api/projects/{project_id}/stages/{stage}/log", response_class=PlainTextResponse)
     def stage_log(project_id: str, stage: str, offset: int = 0):
         project = find(project_id)

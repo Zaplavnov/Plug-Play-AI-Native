@@ -65,8 +65,17 @@ function useStyles() {
   }, []);
 }
 
+/** Models mark emphasis and code the Markdown way; show those two, leave the rest as written. */
+function inline(text: string) {
+  return text.split(/(\*\*[^*\n]+\*\*|`[^`\n]+`)/).map((piece, index) => {
+    if (piece.length > 4 && piece.startsWith("**") && piece.endsWith("**")) return <strong key={index}>{piece.slice(2, -2)}</strong>;
+    if (piece.length > 2 && piece.startsWith("`") && piece.endsWith("`")) return <code key={index}>{piece.slice(1, -1)}</code>;
+    return piece;
+  });
+}
+
 function TextPart({ text }: { text: string }) {
-  return text ? <div className="pnp-text">{text}</div> : null;
+  return text ? <div className="pnp-text">{inline(text)}</div> : null;
 }
 
 function ToolPart({ toolCallId, toolName, result }: { toolCallId: string; toolName: string; result?: unknown }) {

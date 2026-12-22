@@ -62,11 +62,19 @@ Two things have to be added:
    a signed-in user is, if there is such a place):
        import {{ AssistantWidget }} from 'pnp-ai-react';
        <AssistantWidget endpoint="{ENDPOINT}" />
+   The assistant acts with the credentials of the chat request. Session cookies arrive by themselves. When
+   the application's API client sends a token in a request header instead (for example
+   `Authorization: Bearer ...` read from local storage or from an auth context), pass the same header to the
+   widget, read from the same place at render time:
+       <AssistantWidget endpoint="{ENDPOINT}" headers={{{{ Authorization: `Bearer ${{token}}` }}}} />
    The widget calls the optional property `onDataChanged` after the assistant changed data. Pass it only
    when the component where you render the widget already has a function that reloads what the page shows
    (a refetch, a query-client invalidation, a store action): `onDataChanged={{() => reload()}}` with that
    existing function. When the application loads its data in one top-level component, render the widget
-   there so that it can call that function. Otherwise leave the property out; never write data-loading code.
+   there so that it can call that function. When pages load their own data and the widget sits next to the
+   routed page (`<Outlet />` or the page component), remount the page instead: a state counter used as its
+   `key` and `onDataChanged={{() => setVersion((value) => value + 1)}}`. If neither fits, leave the property
+   out; never write data-loading code.
    Match the file's quoting and indentation. The package pnp-ai-react is installed separately; do not edit
    package.json or lock files.
 2. A proxy of the path prefix /ai to the assistant runtime on the SAME origin the browser loads the

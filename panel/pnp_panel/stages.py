@@ -2,6 +2,7 @@
 
 import json
 import os
+import signal
 import subprocess
 import sys
 import threading
@@ -17,7 +18,8 @@ from .projects import Project, ProjectError, now
 REPOSITORY = Path(__file__).resolve().parents[2]
 INTEGRATION = REPOSITORY / "integration"
 # The stages run in the integration project's own environment, not in the panel's.
-STAGE_ENVIRONMENT = {name: value for name, value in os.environ.items() if name != "VIRTUAL_ENV"}
+# Git must fail on a private repository instead of waiting for a password nobody can type.
+STAGE_ENVIRONMENT = {name: value for name, value in os.environ.items() if name != "VIRTUAL_ENV"} | {"GIT_TERMINAL_PROMPT": "0"}
 
 
 def stage_script(name: str, *arguments: str) -> list[str]:
@@ -93,6 +95,8 @@ class Runner:
         self.build = build
         self.model = model or os.environ.get("OPENAI_MODEL")
         self.threads: dict[str, threading.Thread] = {}
+        self.processes: dict[str, subprocess.Popen] = {}
+        self.cancelled: set[str] = set()
 
     def start(self, project: Project, stage: str, **options) -> None:
         state = project.state["stages"]
@@ -114,18 +118,33 @@ class Runner:
         try:
             with project.log(stage).open("w", encoding="utf-8") as log:
                 for line in lines:
-                    code = subprocess.run(
-                        line, stdout=log, stderr=subprocess.STDOUT, cwd=project.root, env=STAGE_ENVIRONMENT,
-                    ).returncode
+                    # Its own process group, so that stopping a stage also stops what the stage started.
+                    process = subprocess.Popen(line, stdout=log, stderr=subprocess.STDOUT, cwd=project.root,
+                                               env=STAGE_ENVIRONMENT, start_new_session=True)
+                    self.processes[project.id] = process
+                    code = process.wait()
+                    if project.id in self.cancelled:
+                        error = "Этап остановлен."
+                        break
                     if code:
-                        error = last_line(project.log(stage)) or f"Команда завершилась с кодом {code}."
+                        error = explain(stage, last_line(project.log(stage)) or f"Команда завершилась с кодом {code}.")
                         break
             if not error and stage == "generate":
                 apply_approval_to_package(project)
         except Exception as failure:  # the job must always leave a final status behind
             error = f"{type(failure).__name__}: {failure}"
             print(f"stage {stage} of {project.id} failed: {error}", file=sys.stderr)
+        self.processes.pop(project.id, None)
+        self.cancelled.discard(project.id)
         project.update(stage, status="failed" if error else "done", error=error, finished=now())
+
+    def cancel(self, project: Project) -> None:
+        """Stop the stage that is running for the project."""
+        process = self.processes.get(project.id)
+        if process is None or process.poll() is not None:
+            raise ProjectError("Сейчас ничего не выполняется.")
+        self.cancelled.add(project.id)
+        os.killpg(process.pid, signal.SIGTERM)
 
     def stop_demo(self, project: Project) -> None:
         """Stop the containers of the project's demo, if it has one."""
@@ -140,6 +159,16 @@ class Runner:
         thread = self.threads.get(project.id)
         if thread:
             thread.join(timeout)
+
+
+def explain(stage: str, error: str) -> str:
+    """Say what the developer can do about a failure, where the cause is a known one."""
+    if stage == "source":
+        return ("Не удалось получить код: проверьте ссылку и что репозиторий открыт для чтения без входа. "
+                "Удалите это приложение и подключите его заново.")
+    if any(sign in error for sign in ("Connection error", "APIConnectionError", "401", "invalid_api_key")):
+        return f"Модель недоступна: проверьте OPENAI_BASE_URL и OPENAI_API_KEY, с которыми запущена панель. ({error})"
+    return error
 
 
 def last_line(path: Path) -> str:

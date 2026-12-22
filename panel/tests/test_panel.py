@@ -10,7 +10,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from pnp_panel.server import create_app
-from pnp_panel.stages import Runner
+from pnp_panel.stages import Runner, explain
 
 CATALOG = {
     "schema_version": 1, "commit": "0" * 40, "model": "m", "app": {"name": "Demo", "description": "Демо."},
@@ -127,6 +127,8 @@ def test_failed_stage_shows_its_last_log_line_and_can_be_retried(panel):
     client.post(f"/api/projects/{pid}/stages/patch/run")
     stage = finish(client, runner, pid)["stages"]["patch"]
     assert stage["status"] == "failed" and stage["error"] == "Ошибка: модель недоступна"
+    assert "OPENAI_BASE_URL" in explain("survey", "Ошибка: Connection error.")
+    assert "открыт для чтения" in explain("source", "and the repository exists.")
     assert client.post(f"/api/projects/{pid}/stages/patch/run").status_code == 202
     finish(client, runner, pid)
 
@@ -175,3 +177,17 @@ def test_demo_starts_after_tools_and_patch_and_stops_when_its_inputs_change(pane
     run("launch")
     state = client.post(f"/api/projects/{pid}/demo/stop").json()
     assert state["stages"]["launch"]["status"] == "pending" and "launch" not in state["summary"]
+
+
+def test_running_stage_can_be_stopped(panel, monkeypatch):
+    client, runner = panel
+    slow = lambda project, stage, **_: [[sys.executable, "-c", "import time; print('долго', flush=True); time.sleep(60)"]]  # noqa: E731
+    monkeypatch.setattr(runner, "build", slow)
+    pid = upload(client, {"server.js": "x"}).json()["id"]
+    assert client.post(f"/api/projects/{pid}/cancel").status_code == 400  # nothing runs yet
+    client.post(f"/api/projects/{pid}/stages/survey/run")
+    while pid not in runner.processes:
+        pass
+    assert client.post(f"/api/projects/{pid}/cancel").status_code == 200
+    stage = finish(client, runner, pid)["stages"]["survey"]
+    assert stage["status"] == "failed" and stage["error"] == "Этап остановлен."

@@ -336,7 +336,11 @@ async function draw(project) {
   const stages = project.stages, busy = Object.values(stages).some((record) => record.status === 'running');
   const done = (stage) => stages[stage].status === 'done';
   const body = {source: [el('p', {className: 'muted', textContent: project.source})], survey: [], propose: [], approve: [], generate: [], patch: [], launch: []};
-  for (const stage of Object.keys(body)) if (stages[stage].status === 'running') body[stage].push(await logView(project, stage));
+  for (const stage of Object.keys(body)) if (stages[stage].status === 'running') {
+    const cancel = el('button', {className: 'link', textContent: 'Остановить этап'});
+    cancel.onclick = () => act(cancel, () => api(`/api/projects/${project.id}/cancel`, {method: 'POST'}));
+    body[stage].push(await logView(project, stage), stage === 'source' ? null : el('div', {className: 'row'}, cancel));
+  }
 
   body.survey.push(el('p', {textContent: 'Модель читает код и находит каждое действие HTTP API: метод, путь, параметры, поведение.'}));
   body.survey.push(el('div', {className: 'row'}, runButton(project, 'survey', 'Найти действия API', done('source') && !busy)));

@@ -13,8 +13,10 @@ The commands of the plan come from a model that read untrusted code: they run on
 """
 
 import argparse
+import hashlib
 import json
 import os
+import re
 import shutil
 import socket
 import subprocess
@@ -34,6 +36,8 @@ from llm import explore
 REPOSITORY = Path(__file__).resolve().parents[1]
 RUNTIME_PORT = 8717
 BASE_TAG = "pnp-demo-base"
+# Lines of a plain-progress build that start a step, such as `#12 [app 5/9] RUN npm ci`.
+STEP = re.compile(r"#\d+ \[[^\]]+\] (RUN|COPY|FROM) ")
 # One image for the stacks the workflow supports: Node for the UI, Python through uv for a Python backend.
 BASE_IMAGE = """FROM node:24-bookworm
 RUN apt-get update && apt-get install -y --no-install-recommends python3 python3-venv python3-pip \\
@@ -45,8 +49,7 @@ ENV UV_LINK_MODE=copy PIP_BREAK_SYSTEM_PACKAGES=1
 
 class Process(Record):
     name: str = Field(pattern=r"^[a-z][a-z0-9-]*$")
-    # Directory in the repository to start it from ("." for the root).
-    cwd: str
+    cwd: str = Field(description='Directory in the repository to start it from, "." for the root')
     # One shell command that stays in the foreground.
     command: str = Field(min_length=1)
 
@@ -55,8 +58,7 @@ class RunPlan(Record):
     # Shell commands run once from the repository root while the image is built.
     install: list[str] = Field(min_length=1, max_length=12)
     build: list[str] = Field(max_length=8)
-    # Directory with the package.json of the React application ("." for the root).
-    frontend: str
+    frontend: str = Field(description='Directory with the package.json of the React application, "." for the root')
     processes: list[Process] = Field(min_length=1, max_length=3)
     # Environment of the build and of the processes: values for a local demo, never real secrets.
     env: dict[str, str]
@@ -179,6 +181,23 @@ def compose(workdir, *arguments, timeout=1800):
     )
 
 
+def build(workdir, log, timeout=1800):
+    """Build the images and show the steps as they run: a first build takes minutes. Returns (ok, output)."""
+    process = subprocess.Popen(
+        ["docker", "compose", "--progress", "plain", "-f", str(workdir / "compose.json"), "build"],
+        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace",
+    )
+    lines, deadline = [], time.monotonic() + timeout
+    for line in process.stdout:
+        lines.append(line.rstrip())
+        if STEP.match(line):
+            log("  " + line.strip()[:160])
+        if time.monotonic() > deadline:
+            process.kill()
+            lines.append(f"the build did not finish in {timeout} s")
+    return process.wait() == 0, "\n".join(lines)
+
+
 def answers(url):
     try:
         with urllib.request.urlopen(url, timeout=5) as reply:
@@ -196,9 +215,9 @@ def tail(text, lines=80):
 def start(workdir, plan, host_port, *, wait_seconds=240, log=print):
     """Build and start the containers. Returns None when everything answers, else (stage, logs)."""
     log("Сборка образов…")
-    built = compose(workdir, "build")
-    if built.returncode:
-        return "build", tail(built.stdout + built.stderr)
+    built, output = build(workdir, log)
+    if not built:
+        return "build", tail(output)
     log("Запуск контейнеров…")
     up = compose(workdir, "up", "-d")
     if up.returncode:
@@ -212,7 +231,7 @@ def start(workdir, plan, host_port, *, wait_seconds=240, log=print):
         stopped = [item["Service"] for item in services if item.get("State") != "running"]
         if stopped or not services:
             logs = compose(workdir, "logs", "--no-color").stdout
-            return "start", f"container stopped: {', '.join(stopped)}\n{tail(logs)}"
+            return "start", f"container stopped: {', '.join(stopped) or 'all'}\n{tail(logs)}"
         # The API port is not published: ask from inside the application container.
         code = compose(workdir, "exec", "-T", "app", "curl", "-s", "-o", "/dev/null", "-m", "5",
                        "-w", "%{http_code}", api_url).stdout.strip()
@@ -271,7 +290,8 @@ def launch(client, model, snapshot, *, patch, config, widget, workdir, host_port
     messages = [{"role": "system", "content": PROMPT + json.dumps(RunPlan.model_json_schema())},
                 {"role": "user", "content": "Изучи репозиторий и составь план запуска. Патч, который будет применён "
                                             f"перед сборкой:\n{patch.read_text(encoding='utf-8')[:8000]}"}]
-    project = f"pnp-demo-{workdir.name}".lower()
+    # Every workdir is its own compose project, so several demos run side by side.
+    project = "pnp-demo-" + hashlib.sha1(str(workdir).encode()).hexdigest()[:10]
     repairs = []
     for attempt in range(1, attempts + 1):
         plan = explore(client, model, messages, lambda text: check_plan(snapshot, text),
@@ -335,6 +355,9 @@ def main():
         repo = Path(os.fsdecode(git(args.repo, "rev-parse", "--show-toplevel")).strip()).resolve()
         if workdir.is_relative_to(repo):
             parser.error("Choose a workdir outside the analyzed repository.")
+        missing = [tool for tool in ("docker", *([] if args.widget else ["npm"])) if not shutil.which(tool)]
+        if missing or subprocess.run(["docker", "info"], capture_output=True).returncode:
+            raise ValueError(f"не найдено: {', '.join(missing)}" if missing else "Docker не запущен: запустите его и повторите")
         workdir.mkdir(parents=True, exist_ok=True)
         (workdir / "launch.json").unlink(missing_ok=True)
         widget = args.widget or workdir / "pnp-ai-react.tgz"

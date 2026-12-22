@@ -114,3 +114,14 @@ def test_only_a_successful_change_is_marked_for_the_widget(package):
     with client_for(FakeApp({"id": 7, "title": "Демо", "subtasks": [{"id": 1, "completed": False}]})) as client:
         refused = tools(client)["complete_task_if_subtasks_done"].invoke({"task_id": 7})
     assert "changed" not in refused
+
+
+def test_assistant_knows_what_day_it_is(package):
+    from datetime import date
+
+    model = ScriptedModel(responses=[AIMessage(content="ок")])
+    seen = []
+    model._generate = (lambda original: lambda messages, *a, **k: (seen.extend(messages), original(messages, *a, **k))[1])(model._generate)
+    with client_for(FakeApp({})) as client:
+        build_agent(package, client, model, today=date(2026, 12, 22)).invoke({"messages": [("user", "что на завтра?")]}, CONFIG)
+    assert "Сегодня 2026-12-22, вторник." in seen[0].content

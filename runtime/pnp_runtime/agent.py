@@ -1,5 +1,7 @@
 """Agent loop: a model that calls the package tools, with user confirmations."""
 
+from datetime import date
+
 import httpx
 from langchain.agents import create_agent
 from langchain.agents.middleware import (
@@ -39,6 +41,9 @@ def confirmation_text(operation: Operation):
     return describe
 
 
+WEEKDAYS = ("понедельник", "вторник", "среда", "четверг", "пятница", "суббота", "воскресенье")
+
+
 def build_agent(
     package: Package,
     client: httpx.Client,
@@ -51,6 +56,7 @@ def build_agent(
     max_tool_calls: int = MAX_TOOL_CALLS,
     audit=None,
     identity_request: str | None = None,
+    today: date | None = None,
 ):
     """Build the agent graph for one application.
 
@@ -75,6 +81,9 @@ def build_agent(
     if identity_request and all(tool.name != CURRENT_USER for tool in tools):
         tools.append(current_user_tool(identity_request, client))
         prompt += SIGNED_IN
+    # "Today", "tomorrow" and "this month" in a request mean nothing to a model without the date.
+    today = today or date.today()
+    prompt += f"\nСегодня {today.isoformat()}, {WEEKDAYS[today.weekday()]}."
     return create_agent(
         model,
         tools,
