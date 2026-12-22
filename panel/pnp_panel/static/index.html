@@ -12,6 +12,7 @@
   header h1 { font-size: 18px; margin: 0; }
   header span { color: var(--muted); font-size: 13px; }
   .layout { display: grid; grid-template-columns: 300px 1fr; gap: 24px; padding: 24px; max-width: 1300px; margin: 0 auto; }
+  main, aside { min-width: 0; }
   .card { background: #fff; border: 1px solid var(--line); border-radius: 10px; padding: 16px; margin-bottom: 16px; }
   h2 { font-size: 16px; margin: 0 0 8px; }
   h3 { font-size: 14px; margin: 14px 0 6px; }
@@ -32,6 +33,25 @@
   .running .badge { background: #e9effd; color: var(--accent); }
   .failed .badge { background: #fde4e1; color: var(--bad); }
   .status { font-size: 13px; color: var(--muted); margin-left: 8px; font-weight: 400; }
+  .steps { display: flex; gap: 4px; margin: 14px 0 18px; padding: 0; list-style: none; }
+  .steps li { flex: 1; min-width: 0; padding: 8px 10px; border-radius: 8px; background: #fff; border: 1px solid var(--line);
+              font-size: 12px; color: var(--muted); cursor: pointer; border-top: 3px solid #e4e7ec; }
+  .steps li b { display: block; color: #1d2433; font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .steps li.done { border-top-color: var(--ok); }
+  .steps li.running { border-top-color: var(--accent); }
+  .steps li.failed { border-top-color: var(--bad); }
+  .steps li.next { border-top-color: var(--accent); background: #f3f6fe; }
+  .card.next { border-color: var(--accent); box-shadow: 0 0 0 3px #e9effd; }
+  .card.stage > div:last-child { min-width: 0; }
+  .head { display: flex; align-items: baseline; gap: 8px; cursor: pointer; }
+  .head h2 { margin: 0; }
+  .head .brief { color: var(--muted); font-size: 13px; flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .head .toggle { color: var(--accent); font-size: 13px; }
+  .running .badge { animation: pulse 1.2s ease-in-out infinite; }
+  @keyframes pulse { 50% { box-shadow: 0 0 0 6px #e9effd; } }
+  .diff .add { color: #7ee2a8; } .diff .del { color: #ff9c8f; } .diff .hunk { color: #8fb4ff; } .diff .file { color: #fff; font-weight: 600; }
+  .hero { text-align: center; padding: 36px 24px; }
+  .hero ol { display: inline-block; text-align: left; }
   .error { color: var(--bad); background: #fef3f2; border: 1px solid #fecdca; border-radius: 6px; padding: 8px 10px; margin: 8px 0; white-space: pre-wrap; }
   pre { background: #101828; color: #e4e7ec; padding: 10px; border-radius: 6px; overflow: auto; max-height: 260px; font-size: 12px; margin: 8px 0; white-space: pre-wrap; }
   pre.diff { max-height: 420px; }
@@ -73,8 +93,8 @@
     </div>
   </aside>
   <main id="main">
-    <div class="card">
-      <h2>Как это работает</h2>
+    <div class="card hero">
+      <h2 style="font-size:20px">Подключите ИИ-ассистента к своему приложению</h2>
       <p>Платформа читает код приложения и шаг за шагом готовит для него ИИ-ассистента:</p>
       <ol>
         <li><b>Разведка</b> находит все действия HTTP API приложения.</li>
@@ -92,11 +112,14 @@
 const TITLES = {source: 'Код приложения', survey: 'Разведка: действия API', propose: 'Предложения для ассистента',
                 approve: 'Одобрение', generate: 'Инструменты и конфигурация', patch: 'Патч для приложения',
                 launch: 'Запуск демо'};
+const SHORT = {source: 'Код', survey: 'Разведка', propose: 'Предложения', approve: 'Одобрение', generate: 'Инструменты',
+               patch: 'Патч', launch: 'Демо'};
 const STATUS = {pending: 'не начат', running: 'выполняется…', done: 'готово', failed: 'ошибка'};
 let current = location.hash.slice(1) || null;   // id of the open project, kept in the address
 let listed = '';         // signature of the drawn project list
 let shown = '';          // signature of what is drawn, to redraw only on change
 let draft = null;        // approval decisions being edited: id -> {approved, confirmation}
+const opened = {};       // stage -> true/false when the developer folded or unfolded it by hand
 
 const el = (tag, props = {}, ...children) => {
   const node = Object.assign(document.createElement(tag), props);
@@ -154,11 +177,38 @@ document.getElementById('create').onsubmit = async (event) => {
   } catch (error) { box.replaceChildren(errorBox(error.message)); }
 };
 
-function stageCard(number, key, record, body) {
-  const heading = el('h2', {}, TITLES[key], el('span', {className: 'status', textContent: STATUS[record.status]}));
-  return el('div', {className: `card stage ${record.status}`},
-    el('div', {className: 'badge', textContent: record.status === 'done' ? '✓' : String(number)}),
-    el('div', {}, heading, record.error ? errorBox(record.error) : null, body));
+const elapsed = (record) => {
+  if (!record.started) return '';
+  const seconds = Math.max(0, Math.round(((record.finished ? new Date(record.finished) : new Date()) - new Date(record.started)) / 1000));
+  return seconds < 60 ? `${seconds} с` : `${Math.floor(seconds / 60)} мин ${seconds % 60} с`;
+};
+
+// A finished step folds into one line with its result; the step to do next is open and highlighted.
+function stageCard(number, key, record, body, brief, isNext) {
+  const open = opened[key] ?? (record.status !== 'done' || isNext);
+  const status = record.status === 'running' ? `${STATUS.running} ${elapsed(record)}` : STATUS[record.status];
+  const head = el('div', {className: 'head', onclick: () => { opened[key] = !open; shown = ''; refresh(); }},
+    el('h2', {}, TITLES[key], el('span', {className: 'status', textContent: status})),
+    el('span', {className: 'brief', textContent: open ? '' : brief || ''}),
+    record.status === 'done' ? el('span', {className: 'toggle', textContent: open ? 'Свернуть' : 'Показать'}) : null);
+  return el('div', {className: `card stage ${record.status}${isNext ? ' next' : ''}`, id: `stage-${key}`},
+    el('div', {className: 'badge', textContent: record.status === 'done' ? '✓' : record.status === 'failed' ? '!' : String(number)}),
+    el('div', {}, head, record.error ? errorBox(record.error) : null, open ? body : null));
+}
+
+function stepper(project, next) {
+  return el('ol', {className: 'steps'}, Object.keys(TITLES).map((key, index) => {
+    const status = project.stages[key].status;
+    return el('li', {className: `${status}${key === next ? ' next' : ''}`,
+      onclick: () => { opened[key] = true; shown = ''; refresh().then(() => document.getElementById(`stage-${key}`)?.scrollIntoView({behavior: 'smooth'})); }},
+      el('b', {textContent: `${index + 1}. ${SHORT[key]}`}), key === next && status !== 'running' ? 'ваш ход' : STATUS[status]);
+  }));
+}
+
+function diffView(text) {
+  const kind = (line) => line.startsWith('diff --git') || line.startsWith('+++') || line.startsWith('---') ? 'file'
+    : line.startsWith('@@') ? 'hunk' : line.startsWith('+') ? 'add' : line.startsWith('-') ? 'del' : '';
+  return el('pre', {className: 'diff'}, text.split('\n').map((line) => el('span', {className: kind(line), textContent: line + '\n'})));
 }
 
 function runButton(project, stage, label, enabled) {
@@ -260,7 +310,7 @@ async function patchBody(project) {
   return [
     el('p', {textContent: 'Патч добавляет чат-виджет и прокси /ai на движок. Примените его в репозитории приложения:'}),
     el('pre', {textContent: 'git apply assistant.patch'}),
-    el('pre', {className: 'diff', textContent: text}),
+    diffView(text),
     el('p', {}, download(project, 'assistant.patch', 'Скачать патч')),
   ];
 }
@@ -315,9 +365,23 @@ async function draw(project) {
   remove.onclick = () => { if (confirm(`Удалить «${project.name}» и все его результаты?`)) act(remove, async () => {
     await api(`/api/projects/${project.id}`, {method: 'DELETE'}); current = null;
     history.replaceState(null, '', location.pathname); location.reload(); }); };
+  const summary = project.summary;
+  const brief = {
+    source: project.source,
+    survey: summary.survey && `${summary.survey.app.name}: действий API ${summary.survey.actions}`,
+    propose: summary.propose && `возможностей предложено: ${summary.propose.capabilities}`,
+    approve: summary.approve && `разрешено: ${summary.approve.approved}`,
+    generate: summary.generate && `инструментов: ${summary.generate.tools}`,
+    patch: summary.patch && `файлов в патче: ${summary.patch.files}`,
+    launch: summary.launch && summary.launch.url,
+  };
+  // The step the developer should act on: the first one that is not done and can be started.
+  const order = ['source', 'survey', 'propose', 'approve', 'generate', 'patch', 'launch'];
+  const next = order.find((stage) => !done(stage)) || null;
   document.getElementById('main').replaceChildren(
-    el('div', {className: 'row'}, el('h2', {textContent: project.name, style: 'margin:0'}), remove),
-    ...Object.keys(body).map((stage, index) => stageCard(index + 1, stage, stages[stage], body[stage])));
+    el('div', {className: 'row'}, el('h2', {textContent: project.name, style: 'margin:0;font-size:20px'}), remove),
+    stepper(project, next),
+    ...order.map((stage, index) => stageCard(index + 1, stage, stages[stage], body[stage], brief[stage], stage === next)));
 }
 
 async function refresh() {

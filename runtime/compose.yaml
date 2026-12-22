@@ -17,7 +17,7 @@ services:
         CMD ["chatmock","serve","--host","0.0.0.0","--reasoning-effort","low","--reasoning-compat","legacy"]
     restart: unless-stopped
     ports:
-      - "127.0.0.1:8000:8000"
+      - "127.0.0.1:${CHATMOCK_PORT:-8000}:8000"
     volumes:
       - chatmock_auth:/auth
     security_opt: ["no-new-privileges:true"]
