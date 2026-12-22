@@ -1,0 +1,130 @@
+"""Runs the workflow stages for a project: one background job at a time per project, output kept as a log."""
+
+import json
+import os
+import subprocess
+import sys
+import threading
+from collections.abc import Callable
+from pathlib import Path
+
+import yaml
+from pnp_runtime.approve import Approval, ApprovalError, approved_catalog, approved_package, draft_approval
+from pnp_runtime.package import Package
+
+from .projects import Project, ProjectError, now
+
+REPOSITORY = Path(__file__).resolve().parents[2]
+INTEGRATION = REPOSITORY / "integration"
+# The stages run in the integration project's own environment, not in the panel's.
+STAGE_ENVIRONMENT = {name: value for name, value in os.environ.items() if name != "VIRTUAL_ENV"}
+
+
+def stage_script(name: str, *arguments: str) -> list[str]:
+    """Command line of a workflow stage; the stages are scripts of the integration project."""
+    return ["uv", "run", "--project", str(INTEGRATION), "python", str(INTEGRATION / f"{name}.py"), *arguments]
+
+
+def commands(project: Project, stage: str, *, git_url: str | None = None, model: str) -> list[list[str]]:
+    repo, out = str(project.repo), lambda name: str(project.file(name))  # noqa: E731
+    if stage == "source":
+        # No submodules, no local protocols: the URL comes from a web form.
+        return [["git", "-c", "protocol.file.allow=never", "clone", "--depth", "1", "--no-recurse-submodules",
+                 "--", git_url, repo]]
+    if stage == "survey":
+        return [stage_script("survey", repo, "--model", model, "--output", out("survey.json"))]
+    if stage == "propose":
+        return [stage_script("propose", out("survey.json"), "--model", model, "--output", out("catalog.json"))]
+    if stage == "generate":
+        return [stage_script("generate", out("catalog.approved.json"), "--model", model, "--output", out("package.json"),
+                             "--config-output", out("pnp.yaml"), "--base-url", "http://127.0.0.1:8000")]
+    if stage == "patch":
+        return [stage_script("patch", repo, "--model", model, "--output", out("assistant.patch"))]
+    raise ProjectError(f"Этап {stage} не запускается командой.")
+
+
+def save_approval(project: Project, decisions: dict[str, dict]) -> dict:
+    """The developer's decisions over the catalog, kept as approval.yaml: the file the generator trusts."""
+    catalog = project.read_json("catalog.json")
+    document = draft_approval(catalog)
+    unknown = set(decisions) - set(document["capabilities"])
+    if unknown:
+        raise ProjectError(f"В каталоге нет возможностей: {', '.join(sorted(unknown))}")
+    for capability, decision in decisions.items():
+        entry = document["capabilities"][capability]
+        entry["approved"] = bool(decision.get("approved"))
+        confirmation = decision.get("confirmation", entry["confirmation"])
+        if confirmation not in {"none", "required"}:
+            raise ProjectError(f"{capability}: подтверждение должно быть none или required.")
+        entry["confirmation"] = confirmation
+    try:
+        approval = Approval.model_validate(document)
+        approved = approved_catalog(catalog, approval)
+    except (ApprovalError, ValueError) as error:
+        raise ProjectError(str(error)) from error
+    project.file("approval.yaml").write_text(
+        yaml.safe_dump(document, allow_unicode=True, sort_keys=False, width=100), encoding="utf-8")
+    project.file("catalog.approved.json").write_text(
+        json.dumps(approved, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    return document
+
+
+def apply_approval_to_package(project: Project) -> None:
+    """After generation: the approved policy goes into the package the runtime loads."""
+    approval = Approval.model_validate(yaml.safe_load(project.file("approval.yaml").read_text(encoding="utf-8")))
+    package = approved_package(
+        Package.model_validate_json(project.file("package.json").read_bytes()),
+        project.read_json("catalog.json"), approval,
+    )
+    project.file("package.approved.json").write_text(
+        package.model_dump_json(by_alias=True, indent=2) + "\n", encoding="utf-8")
+
+
+class Runner:
+    """Starts stage jobs in threads. ``build`` maps a stage to command lines, so tests can replace them."""
+
+    def __init__(self, build: Callable[..., list[list[str]]] = commands, model: str | None = None):
+        self.build = build
+        self.model = model or os.environ.get("OPENAI_MODEL")
+        self.threads: dict[str, threading.Thread] = {}
+
+    def start(self, project: Project, stage: str, **options) -> None:
+        state = project.state["stages"]
+        if any(record["status"] == "running" for record in state.values()):
+            raise ProjectError("Дождитесь окончания текущего этапа.")
+        if stage != "source" and not self.model:
+            raise ProjectError("Не задана модель: запустите панель с переменной OPENAI_MODEL.")
+        lines = self.build(project, stage, model=self.model, **options)
+        project.reset_after(stage)
+        project.update(stage, status="running", error=None, started=now(), finished=None)
+        thread = threading.Thread(target=self._run, args=(project, stage, lines), daemon=True)
+        self.threads[project.id] = thread
+        thread.start()
+
+    def _run(self, project: Project, stage: str, lines: list[list[str]]) -> None:
+        error = None
+        try:
+            with project.log(stage).open("w", encoding="utf-8") as log:
+                for line in lines:
+                    code = subprocess.run(
+                        line, stdout=log, stderr=subprocess.STDOUT, cwd=project.root, env=STAGE_ENVIRONMENT,
+                    ).returncode
+                    if code:
+                        error = last_line(project.log(stage)) or f"Команда завершилась с кодом {code}."
+                        break
+            if not error and stage == "generate":
+                apply_approval_to_package(project)
+        except Exception as failure:  # the job must always leave a final status behind
+            error = f"{type(failure).__name__}: {failure}"
+            print(f"stage {stage} of {project.id} failed: {error}", file=sys.stderr)
+        project.update(stage, status="failed" if error else "done", error=error, finished=now())
+
+    def wait(self, project: Project, timeout: float = 30) -> None:
+        thread = self.threads.get(project.id)
+        if thread:
+            thread.join(timeout)
+
+
+def last_line(path: Path) -> str:
+    lines = [line.strip() for line in path.read_text(encoding="utf-8", errors="replace").splitlines() if line.strip()]
+    return lines[-1][:500] if lines else ""

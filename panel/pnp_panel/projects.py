@@ -1,0 +1,156 @@
+"""A project is one application being connected: its source snapshot, stage results and logs on disk."""
+
+import io
+import json
+import re
+import shutil
+import subprocess
+import threading
+import uuid
+import zipfile
+from datetime import datetime, timezone
+from pathlib import Path
+
+# The workflow in the order the developer goes through it.
+STAGES = ("source", "survey", "propose", "approve", "generate", "patch")
+MAX_ARCHIVE_BYTES = 200 * 1024 * 1024
+GIT_URL = re.compile(r"^https://[A-Za-z0-9.-]+(:\d+)?/[A-Za-z0-9._~/-]+$")
+
+
+class ProjectError(ValueError):
+    """The request cannot be carried out; the message is shown to the developer."""
+
+
+def now() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+class Project:
+    """Files of one project under ``root``; ``state.json`` holds what the interface shows."""
+
+    _lock = threading.Lock()
+
+    def __init__(self, root: Path):
+        self.root = root
+        self.id = root.name
+
+    # Stage results, in the formats the stages themselves read and write.
+    @property
+    def repo(self) -> Path:
+        return self.root / "repo"
+
+    def file(self, name: str) -> Path:
+        return self.root / name
+
+    def log(self, stage: str) -> Path:
+        return self.root / "logs" / f"{stage}.log"
+
+    def read_json(self, name: str):
+        return json.loads(self.file(name).read_text(encoding="utf-8"))
+
+    @property
+    def state(self) -> dict:
+        return json.loads(self.file("state.json").read_text(encoding="utf-8"))
+
+    def update(self, stage: str | None = None, **fields) -> dict:
+        """Change the project's state, or one stage's when ``stage`` is given."""
+        with self._lock:
+            state = self.state
+            (state["stages"][stage] if stage else state).update(fields)
+            temporary = self.file("state.json.tmp")
+            temporary.write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8")
+            temporary.replace(self.file("state.json"))
+            return state
+
+    def reset_after(self, stage: str) -> None:
+        """A stage that runs again makes everything built on its result stale."""
+        outputs = {
+            "survey": ["survey.json", "survey.partial.json"],
+            "propose": ["catalog.json"],
+            "approve": ["approval.yaml", "catalog.approved.json"],
+            "generate": ["package.json", "package.approved.json", "pnp.yaml"],
+            "patch": ["assistant.patch"],
+        }
+        for later in STAGES[STAGES.index(stage) + 1:]:
+            for name in outputs.get(later, []):
+                self.file(name).unlink(missing_ok=True)
+            self.update(later, status="pending", error=None, started=None, finished=None)
+
+
+class Projects:
+    def __init__(self, workspace: Path):
+        self.workspace = workspace
+        workspace.mkdir(parents=True, exist_ok=True)
+        # A stage that was running when the panel stopped did not finish.
+        for project in self.all():
+            for stage, record in project.state["stages"].items():
+                if record["status"] == "running":
+                    project.update(stage, status="failed", error="Панель была перезапущена, этап не завершился.")
+
+    def all(self) -> list[Project]:
+        roots = [path for path in self.workspace.iterdir() if (path / "state.json").exists()]
+        return [Project(path) for path in sorted(roots, key=lambda path: path.stat().st_mtime, reverse=True)]
+
+    def get(self, project_id: str) -> Project:
+        root = self.workspace / project_id
+        if not re.fullmatch(r"[0-9a-f]{12}", project_id) or not (root / "state.json").exists():
+            raise KeyError(project_id)
+        return Project(root)
+
+    def create(self, name: str, source: str) -> Project:
+        root = self.workspace / uuid.uuid4().hex[:12]
+        (root / "logs").mkdir(parents=True)
+        stages = {stage: {"status": "pending", "error": None, "started": None, "finished": None} for stage in STAGES}
+        (root / "state.json").write_text(
+            json.dumps({"id": root.name, "name": name, "source": source, "created": now(), "stages": stages},
+                       ensure_ascii=False), encoding="utf-8")
+        return Project(root)
+
+    def delete(self, project: Project) -> None:
+        shutil.rmtree(project.root)
+
+
+def name_from_url(url: str) -> str:
+    return url.rstrip("/").removesuffix(".git").rsplit("/", 1)[-1]
+
+
+def check_git_url(url: str) -> str:
+    url = url.strip()
+    if not GIT_URL.fullmatch(url):
+        raise ProjectError("Нужна ссылка на публичный репозиторий вида https://github.com/owner/name.")
+    return url
+
+
+def unpack_archive(data: bytes, target: Path) -> None:
+    """Extract an uploaded zip of a code base and make it a Git repository, as the stages expect one."""
+    try:
+        archive = zipfile.ZipFile(io.BytesIO(data))
+    except zipfile.BadZipFile as error:
+        raise ProjectError("Файл не является zip-архивом.") from error
+    members = [item for item in archive.infolist() if not item.is_dir()]
+    if not members:
+        raise ProjectError("Архив пуст.")
+    if sum(item.file_size for item in members) > MAX_ARCHIVE_BYTES:
+        raise ProjectError("Архив слишком большой: после распаковки больше 200 МБ.")
+    target.mkdir(parents=True)
+    base = target.resolve()
+    for item in members:
+        parts = Path(item.filename).parts
+        if any(part in {"node_modules", ".git", "__MACOSX"} for part in parts):
+            continue
+        destination = (base / item.filename).resolve()
+        if not destination.is_relative_to(base) or (item.external_attr >> 16) & 0o170000 == 0o120000:
+            raise ProjectError(f"В архиве недопустимый путь: {item.filename}")
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        destination.write_bytes(archive.read(item))
+    # An archive of one folder is that folder's content.
+    entries = list(base.iterdir())
+    root = entries[0] if len(entries) == 1 and entries[0].is_dir() else base
+    for command in (["init", "-q"], ["add", "-A"],
+                    ["-c", "user.name=panel", "-c", "user.email=panel@localhost", "commit", "-qm", "Uploaded code"]):
+        subprocess.run(["git", "-C", str(root), *command], check=True, capture_output=True)
+    if root != base:
+        temporary = base.with_name(base.name + ".tmp")
+        root.rename(temporary)
+        base.rmdir()
+        temporary.rename(base)

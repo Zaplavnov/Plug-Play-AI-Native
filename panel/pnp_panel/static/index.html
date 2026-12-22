@@ -1,0 +1,327 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Plug and Play AI Native — панель разработчика</title>
+<style>
+  :root { --line: #d9dde3; --muted: #667085; --accent: #2f5fe3; --ok: #1a7f4b; --bad: #b42318; --bg: #f6f7f9; }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 15px/1.45 system-ui, sans-serif; color: #1d2433; background: var(--bg); }
+  header { background: #fff; border-bottom: 1px solid var(--line); padding: 12px 24px; display: flex; gap: 16px; align-items: baseline; }
+  header h1 { font-size: 18px; margin: 0; }
+  header span { color: var(--muted); font-size: 13px; }
+  .layout { display: grid; grid-template-columns: 300px 1fr; gap: 24px; padding: 24px; max-width: 1300px; margin: 0 auto; }
+  .card { background: #fff; border: 1px solid var(--line); border-radius: 10px; padding: 16px; margin-bottom: 16px; }
+  h2 { font-size: 16px; margin: 0 0 8px; }
+  h3 { font-size: 14px; margin: 14px 0 6px; }
+  p { margin: 6px 0; }
+  .muted { color: var(--muted); font-size: 13px; }
+  input[type=text], input[type=file], select { width: 100%; padding: 8px; border: 1px solid var(--line); border-radius: 6px; font: inherit; }
+  select { width: auto; padding: 4px 6px; }
+  button { font: inherit; padding: 8px 14px; border-radius: 6px; border: 1px solid var(--accent); background: var(--accent); color: #fff; cursor: pointer; }
+  button.secondary { background: #fff; color: var(--accent); }
+  button.link { border: 0; background: none; color: var(--accent); padding: 0; }
+  button:disabled { opacity: .5; cursor: default; }
+  .projects li { list-style: none; padding: 8px 10px; border-radius: 6px; cursor: pointer; }
+  .projects { margin: 0; padding: 0; }
+  .projects li.current { background: #e9effd; }
+  .stage { display: grid; grid-template-columns: 34px 1fr; gap: 12px; }
+  .badge { width: 30px; height: 30px; border-radius: 50%; display: grid; place-items: center; font-weight: 600; background: #e4e7ec; color: #475467; }
+  .done .badge { background: #d7f2e3; color: var(--ok); }
+  .running .badge { background: #e9effd; color: var(--accent); }
+  .failed .badge { background: #fde4e1; color: var(--bad); }
+  .status { font-size: 13px; color: var(--muted); margin-left: 8px; font-weight: 400; }
+  .error { color: var(--bad); background: #fef3f2; border: 1px solid #fecdca; border-radius: 6px; padding: 8px 10px; margin: 8px 0; white-space: pre-wrap; }
+  pre { background: #101828; color: #e4e7ec; padding: 10px; border-radius: 6px; overflow: auto; max-height: 260px; font-size: 12px; margin: 8px 0; white-space: pre-wrap; }
+  pre.diff { max-height: 420px; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; }
+  th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { color: var(--muted); font-weight: 500; }
+  code { background: #f0f2f5; padding: 1px 4px; border-radius: 4px; font-size: 12px; }
+  .tag { font-size: 11px; padding: 1px 6px; border-radius: 10px; background: #f0f2f5; color: #475467; white-space: nowrap; }
+  .tag.write { background: #fff1d6; color: #93540a; }
+  .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin: 8px 0; }
+  details { margin: 4px 0; }
+  summary { cursor: pointer; color: var(--accent); font-size: 13px; }
+  .scroll { max-height: 420px; overflow: auto; border: 1px solid var(--line); border-radius: 6px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Plug and Play AI Native</h1>
+  <span>Панель разработчика: подключение ИИ-ассистента к приложению</span>
+  <span id="model" style="margin-left:auto"></span>
+</header>
+<div class="layout">
+  <aside>
+    <div class="card">
+      <h2>Новое приложение</h2>
+      <p class="muted">Дайте код приложения: ссылку на публичный Git-репозиторий или zip-архив.</p>
+      <form id="create">
+        <input type="text" name="git_url" placeholder="https://github.com/owner/name" autocomplete="off">
+        <p class="muted" style="text-align:center">или</p>
+        <input type="file" name="archive" accept=".zip">
+        <div class="row"><button type="submit">Подключить</button></div>
+        <div id="create-error"></div>
+      </form>
+    </div>
+    <div class="card">
+      <h2>Приложения</h2>
+      <ul class="projects" id="projects"></ul>
+      <p class="muted" id="no-projects">Пока ни одного.</p>
+    </div>
+  </aside>
+  <main id="main">
+    <div class="card">
+      <h2>Как это работает</h2>
+      <p>Платформа читает код приложения и шаг за шагом готовит для него ИИ-ассистента:</p>
+      <ol>
+        <li><b>Разведка</b> находит все действия HTTP API приложения.</li>
+        <li><b>Предложения</b>: что из этого полезно дать ассистенту.</li>
+        <li><b>Одобрение</b>: вы решаете, что разрешить и где спрашивать пользователя.</li>
+        <li><b>Генерация</b> инструментов ассистента и конфигурации движка.</li>
+        <li><b>Патч</b>, который добавляет в приложение чат-виджет.</li>
+      </ol>
+      <p class="muted">Начните с формы слева.</p>
+    </div>
+  </main>
+</div>
+<script>
+const TITLES = {source: 'Код приложения', survey: 'Разведка: действия API', propose: 'Предложения для ассистента',
+                approve: 'Одобрение', generate: 'Инструменты и конфигурация', patch: 'Патч для приложения'};
+const STATUS = {pending: 'не начат', running: 'выполняется…', done: 'готово', failed: 'ошибка'};
+let current = location.hash.slice(1) || null;   // id of the open project, kept in the address
+let listed = '';         // signature of the drawn project list
+let shown = '';          // signature of what is drawn, to redraw only on change
+let draft = null;        // approval decisions being edited: id -> {approved, confirmation}
+
+const el = (tag, props = {}, ...children) => {
+  const node = Object.assign(document.createElement(tag), props);
+  for (const child of children.flat()) if (child != null) node.append(child);
+  return node;
+};
+
+async function api(path, options) {
+  const reply = await fetch(path, options);
+  if (!reply.ok) {
+    let message = `Ошибка ${reply.status}`;
+    try { message = (await reply.json()).detail || message; } catch {}
+    throw new Error(typeof message === 'string' ? message : JSON.stringify(message));
+  }
+  const type = reply.headers.get('content-type') || '';
+  return reply.status === 204 ? null : type.includes('json') ? reply.json() : reply.text();
+}
+
+const errorBox = (text) => el('div', {className: 'error', textContent: text});
+
+async function act(button, action) {
+  button.disabled = true;
+  try { await action(); shown = ''; await refresh(); }
+  catch (error) { button.after(errorBox(error.message)); }
+  finally { button.disabled = false; }
+}
+
+function open(id) {
+  current = id; shown = ''; draft = null;
+  history.replaceState(null, '', id ? `#${id}` : location.pathname);
+  return refresh();
+}
+
+async function loadProjects() {
+  const projects = await api('/api/projects');
+  const signature = JSON.stringify(projects.map((project) => [project.id, project.name])) + current;
+  if (signature === listed) return;
+  listed = signature;
+  const list = document.getElementById('projects');
+  list.replaceChildren(...projects.map((project) => el('li', {
+    className: project.id === current ? 'current' : '', textContent: project.name,
+    title: project.source, onclick: () => open(project.id),
+  })));
+  document.getElementById('no-projects').hidden = projects.length > 0;
+}
+
+document.getElementById('create').onsubmit = async (event) => {
+  event.preventDefault();
+  const form = event.target, box = document.getElementById('create-error');
+  box.replaceChildren();
+  try {
+    const project = await api('/api/projects', {method: 'POST', body: new FormData(form)});
+    form.reset();
+    await open(project.id);
+  } catch (error) { box.replaceChildren(errorBox(error.message)); }
+};
+
+function stageCard(number, key, record, body) {
+  const heading = el('h2', {}, TITLES[key], el('span', {className: 'status', textContent: STATUS[record.status]}));
+  return el('div', {className: `card stage ${record.status}`},
+    el('div', {className: 'badge', textContent: record.status === 'done' ? '✓' : String(number)}),
+    el('div', {}, heading, record.error ? errorBox(record.error) : null, body));
+}
+
+function runButton(project, stage, label, enabled) {
+  const record = project.stages[stage];
+  const text = record.status === 'done' ? 'Выполнить заново' : record.status === 'failed' ? 'Повторить' : label;
+  const button = el('button', {textContent: text, className: record.status === 'done' ? 'secondary' : '',
+                               disabled: !enabled || record.status === 'running'});
+  button.onclick = () => act(button, () => api(`/api/projects/${project.id}/stages/${stage}/run`, {method: 'POST'}));
+  return button;
+}
+
+async function logView(project, stage) {
+  const text = await api(`/api/projects/${project.id}/stages/${stage}/log`);
+  const view = el('pre', {textContent: text.split('\n').slice(-25).join('\n') || 'Этап запускается…'});
+  return view;
+}
+
+const download = (project, name, label) =>
+  el('a', {href: `/api/projects/${project.id}/files/${name}`, textContent: label || name});
+
+async function surveyBody(project) {
+  const survey = await api(`/api/projects/${project.id}/survey`);
+  const rows = survey.actions.map((action) => el('tr', {},
+    el('td', {}, el('code', {textContent: `${action.method} ${action.path}`})),
+    el('td', {textContent: action.title}),
+    el('td', {}, el('span', {className: `tag ${action.effect}`, textContent: action.effect === 'read' ? 'чтение' : 'изменение'}))));
+  return [
+    el('p', {}, el('b', {textContent: survey.app.name}), ' — ', survey.app.description),
+    el('p', {className: 'muted', textContent: 'Аутентификация: ' + survey.app.authentication}),
+    el('h3', {textContent: `Найдено действий API: ${survey.actions.length}`}),
+    el('div', {className: 'scroll'}, el('table', {}, el('tr', {}, el('th', {textContent: 'Запрос'}),
+      el('th', {textContent: 'Что делает'}), el('th', {textContent: 'Тип'})), rows)),
+  ];
+}
+
+async function approveBody(project, busy) {
+  const catalog = await api(`/api/projects/${project.id}/catalog`);
+  if (!draft) draft = Object.fromEntries(catalog.capabilities.map((item) =>
+    [item.id, {approved: item.approved, confirmation: item.confirmation}]));
+  const counter = el('span', {className: 'muted'});
+  const count = () => { counter.textContent = `Разрешено: ${Object.values(draft).filter((d) => d.approved).length} из ${catalog.capabilities.length}`; };
+  const rows = catalog.capabilities.map((item) => {
+    const box = el('input', {type: 'checkbox', checked: draft[item.id].approved});
+    box.onchange = () => { draft[item.id].approved = box.checked; count(); };
+    const confirm = el('select', {}, el('option', {value: 'required', textContent: 'спрашивать пользователя'}),
+      el('option', {value: 'none', textContent: 'выполнять сразу'}));
+    confirm.value = draft[item.id].confirmation;
+    confirm.onchange = () => { draft[item.id].confirmation = confirm.value; };
+    return el('tr', {},
+      el('td', {}, box),
+      el('td', {}, el('b', {textContent: item.title}), ' ',
+        el('span', {className: `tag ${item.effect === 'read' ? '' : 'write'}`, textContent: item.effect === 'read' ? 'чтение' : 'изменение'}),
+        el('p', {className: 'muted', textContent: item.value}),
+        el('details', {}, el('summary', {textContent: 'Подробности'}),
+          el('p', {textContent: item.behavior}),
+          el('p', {}, ...item.requests.map((request) => [el('code', {textContent: request}), ' '])),
+          item.uncertainty.length ? el('p', {className: 'muted', textContent: 'Не установлено: ' + item.uncertainty.join(' ')}) : null)),
+      el('td', {}, confirm));
+  });
+  const setAll = (test) => { for (const item of catalog.capabilities) draft[item.id].approved = test(item); shown = ''; refresh(); };
+  const save = el('button', {textContent: 'Сохранить решение', disabled: busy});
+  save.onclick = () => act(save, () => api(`/api/projects/${project.id}/approval`, {
+    method: 'PUT', headers: {'content-type': 'application/json'}, body: JSON.stringify({capabilities: draft})}));
+  count();
+  return [
+    el('p', {textContent: 'Отметьте, что ассистенту можно делать. Для каждого действия выберите, спрашивать ли пользователя перед выполнением. Пока вы не сохраните решение, ничего не разрешено.'}),
+    catalog.identity ? el('p', {className: 'muted'}, 'Ассистент работает от имени вошедшего пользователя; кто он, движок узнаёт запросом ',
+      el('code', {textContent: catalog.identity.request}), '.') : null,
+    el('div', {className: 'row'},
+      el('button', {className: 'link', textContent: 'Отметить все', onclick: () => setAll(() => true)}),
+      el('button', {className: 'link', textContent: 'Только чтение', onclick: () => setAll((item) => item.effect === 'read')}),
+      el('button', {className: 'link', textContent: 'Снять все', onclick: () => setAll(() => false)}), counter),
+    el('div', {className: 'scroll'}, el('table', {}, el('tr', {}, el('th', {}), el('th', {textContent: 'Возможность'}),
+      el('th', {textContent: 'Перед выполнением'})), rows)),
+    el('div', {className: 'row'}, save),
+    catalog.coverage_notes.length ? el('details', {}, el('summary', {textContent: 'Что предложить нельзя и почему'}),
+      el('ul', {}, catalog.coverage_notes.map((note) => el('li', {className: 'muted', textContent: note})))) : null,
+  ];
+}
+
+async function packageBody(project) {
+  const data = await api(`/api/projects/${project.id}/package`);
+  const rows = data.tools.map((tool) => el('tr', {},
+    el('td', {}, el('code', {textContent: tool.name})),
+    el('td', {textContent: tool.title}),
+    el('td', {}, ...tool.requests.map((request) => [el('code', {textContent: request}), ' '])),
+    el('td', {textContent: tool.confirmation === 'required' ? 'с подтверждением' : 'сразу'})));
+  return [
+    el('h3', {textContent: `Инструментов ассистента: ${data.tools.length}`}),
+    el('div', {className: 'scroll'}, el('table', {}, el('tr', {}, el('th', {textContent: 'Инструмент'}),
+      el('th', {textContent: 'Что делает'}), el('th', {textContent: 'Запросы'}), el('th', {textContent: 'Выполнение'})), rows)),
+    el('h3', {textContent: 'Конфигурация движка'}), el('pre', {textContent: data.config}),
+    el('p', {}, download(project, 'package.approved.json', 'Скачать пакет инструментов'), ' · ', download(project, 'pnp.yaml', 'Скачать pnp.yaml')),
+  ];
+}
+
+async function patchBody(project) {
+  const text = await api(`/api/projects/${project.id}/files/assistant.patch`);
+  return [
+    el('p', {textContent: 'Патч добавляет чат-виджет и прокси /ai на движок. Примените его в репозитории приложения:'}),
+    el('pre', {textContent: 'git apply assistant.patch'}),
+    el('pre', {className: 'diff', textContent: text}),
+    el('p', {}, download(project, 'assistant.patch', 'Скачать патч')),
+  ];
+}
+
+async function draw(project) {
+  const stages = project.stages, busy = Object.values(stages).some((record) => record.status === 'running');
+  const done = (stage) => stages[stage].status === 'done';
+  const body = {source: [el('p', {className: 'muted', textContent: project.source})], survey: [], propose: [], approve: [], generate: [], patch: []};
+  for (const stage of Object.keys(body)) if (stages[stage].status === 'running') body[stage].push(await logView(project, stage));
+
+  body.survey.push(el('p', {textContent: 'Модель читает код и находит каждое действие HTTP API: метод, путь, параметры, поведение.'}));
+  body.survey.push(el('div', {className: 'row'}, runButton(project, 'survey', 'Найти действия API', done('source') && !busy)));
+  if (done('survey')) body.survey.push(...await surveyBody(project));
+
+  body.propose.push(el('p', {textContent: 'Из найденных действий модель собирает возможности, полезные пользователю: чтения, отдельные действия и сценарии из нескольких шагов.'}));
+  body.propose.push(el('div', {className: 'row'}, runButton(project, 'propose', 'Предложить возможности', done('survey') && !busy)));
+  if (done('propose')) body.propose.push(el('p', {textContent: `Предложено возможностей: ${project.summary.propose.capabilities}. Решение по ним — на следующем шаге.`}));
+
+  if (done('propose')) body.approve.push(...await approveBody(project, busy));
+  else body.approve.push(el('p', {className: 'muted', textContent: 'Здесь вы решите, что разрешить ассистенту.'}));
+
+  body.generate.push(el('p', {textContent: 'Для разрешённых возможностей создаются инструменты ассистента: проверенные последовательности запросов к API приложения.'}));
+  body.generate.push(el('div', {className: 'row'}, runButton(project, 'generate', 'Создать инструменты', done('approve') && !busy)));
+  if (done('generate')) body.generate.push(...await packageBody(project));
+
+  body.patch.push(el('p', {textContent: 'Модель находит, куда в коде приложения поставить чат-виджет и прокси, и готовит патч. Код приложения при этом не меняется.'}));
+  body.patch.push(el('div', {className: 'row'}, runButton(project, 'patch', 'Подготовить патч', done('source') && !busy)));
+  if (done('patch')) body.patch.push(...await patchBody(project));
+
+  const remove = el('button', {className: 'link', textContent: 'Удалить приложение'});
+  remove.onclick = () => { if (confirm(`Удалить «${project.name}» и все его результаты?`)) act(remove, async () => {
+    await api(`/api/projects/${project.id}`, {method: 'DELETE'}); current = null;
+    history.replaceState(null, '', location.pathname); location.reload(); }); };
+  document.getElementById('main').replaceChildren(
+    el('div', {className: 'row'}, el('h2', {textContent: project.name, style: 'margin:0'}), remove),
+    ...Object.keys(body).map((stage, index) => stageCard(index + 1, stage, stages[stage], body[stage])));
+}
+
+async function refresh() {
+  await loadProjects();
+  if (!current) return;
+  let project;
+  try { project = await api(`/api/projects/${current}`); }
+  catch { current = null; history.replaceState(null, '', location.pathname); location.reload(); return; }
+  const running = Object.values(project.stages).some((record) => record.status === 'running');
+  const signature = JSON.stringify(project.stages) + JSON.stringify(project.summary);
+  if (signature === shown && !running) return;
+  // While a stage runs only its log changes; do not redraw the approval form under the developer's hands.
+  if (signature === shown && running) {
+    const stage = Object.keys(project.stages).find((key) => project.stages[key].status === 'running');
+    const view = document.querySelector('.stage.running pre');
+    if (view) view.replaceWith(await logView(project, stage));
+    return;
+  }
+  shown = signature;
+  await draw(project);
+}
+
+api('/api/settings').then((settings) => {
+  document.getElementById('model').textContent = settings.model ? `Модель: ${settings.model}` : 'Модель не задана (OPENAI_MODEL)';
+});
+refresh();
+setInterval(() => refresh().catch(() => {}), 1500);
+</script>
+</body>
+</html>
