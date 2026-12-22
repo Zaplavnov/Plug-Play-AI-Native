@@ -49,6 +49,10 @@ def _make_tool(operation: Operation, client: httpx.Client, audit: Callable[[dict
                 "error": outcome.get("error"),
                 "requests": [f"{item['method']} {item['path']} -> {item['http_status']}" for item in trace],
             })
+        if any(item["method"] != "GET" and item["http_status"] < 400 for item in trace):
+            # The application accepted a change, even if a later step failed. The widget reads
+            # this mark and tells the application to refresh what it shows.
+            outcome = {"changed": True, **outcome}
         text = json.dumps(redact(outcome), ensure_ascii=False)
         if len(text) > MAX_RESULT_CHARS:
             text = text[:MAX_RESULT_CHARS] + "… [результат обрезан]"

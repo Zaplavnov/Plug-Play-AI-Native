@@ -62,6 +62,10 @@ Two things have to be added:
    a signed-in user is, if there is such a place):
        import {{ AssistantWidget }} from 'pnp-ai-react';
        <AssistantWidget endpoint="{ENDPOINT}" />
+   The widget calls the optional property `onDataChanged` after the assistant changed data. Pass it only
+   when the component where you render the widget already has a function that reloads what the page shows
+   (a refetch, a query-client invalidation, a store action): `onDataChanged={{() => reload()}}` with that
+   existing function. Otherwise leave the property out; never write new data-loading code.
    Match the file's quoting and indentation. The package pnp-ai-react is installed separately; do not edit
    package.json or lock files.
 2. A proxy of the path prefix /ai to the assistant runtime on the SAME origin the browser loads the

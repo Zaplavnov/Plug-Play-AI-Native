@@ -24,7 +24,27 @@ export type AssistantWidgetProps = {
   placeholder?: string;
   greeting?: string;
   defaultOpen?: boolean;
+  /** Called after the assistant changed data in the application: refresh what the page shows. */
+  onDataChanged?: (change: DataChange) => void;
 };
+
+/** An operation of the assistant that changed the application's data. */
+export type DataChange = { operation: string };
+
+/** Name of the window event sent after every such operation, for code that does not render the widget. */
+export const DATA_CHANGED_EVENT = "pnp-ai:data-changed";
+
+const reported = new Set<string>();
+
+/** The runtime marks the result of an operation that changed data; report each of them once. */
+function reportChange(toolCallId: string, operation: string, result: unknown) {
+  if (result === undefined || reported.has(toolCallId)) return;
+  // The mark is the first field of the result, so it survives a result the runtime had to cut.
+  const text = typeof result === "string" ? result : JSON.stringify(result);
+  if (!/^\{\s*"changed"\s*:\s*true\b/.test(text)) return;
+  reported.add(toolCallId);
+  window.dispatchEvent(new CustomEvent<DataChange>(DATA_CHANGED_EVENT, { detail: { operation } }));
+}
 
 type ActionRequest = { name: string; args: Record<string, unknown>; description?: string };
 
@@ -49,7 +69,8 @@ function TextPart({ text }: { text: string }) {
   return text ? <div className="pnp-text">{text}</div> : null;
 }
 
-function ToolPart({ toolName, result }: { toolName: string; result?: unknown }) {
+function ToolPart({ toolCallId, toolName, result }: { toolCallId: string; toolName: string; result?: unknown }) {
+  useEffect(() => reportChange(toolCallId, toolName, result), [toolCallId, toolName, result]);
   return <div className="pnp-tool">{result === undefined ? "⏳" : "✓"} {toolName}</div>;
 }
 
@@ -150,8 +171,15 @@ export function AssistantWidget({
   placeholder = "Напишите сообщение…",
   greeting = "Чем помочь?",
   defaultOpen = false,
+  onDataChanged,
 }: AssistantWidgetProps) {
   useStyles();
+  useEffect(() => {
+    if (!onDataChanged) return;
+    const listener = (event: Event) => onDataChanged((event as CustomEvent<DataChange>).detail);
+    window.addEventListener(DATA_CHANGED_EVENT, listener);
+    return () => window.removeEventListener(DATA_CHANGED_EVENT, listener);
+  }, [onDataChanged]);
   const [open, setOpen] = useState(defaultOpen);
   const headersKey = JSON.stringify(headers ?? {});
   // eslint-disable-next-line react-hooks/exhaustive-deps

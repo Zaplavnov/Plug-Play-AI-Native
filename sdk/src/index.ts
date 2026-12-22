@@ -1,2 +1,2 @@
-export { AssistantWidget } from "./AssistantWidget";
-export type { AssistantWidgetProps } from "./AssistantWidget";
+export { AssistantWidget, DATA_CHANGED_EVENT } from "./AssistantWidget";
+export type { AssistantWidgetProps, DataChange } from "./AssistantWidget";

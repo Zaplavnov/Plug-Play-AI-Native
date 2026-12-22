@@ -104,3 +104,13 @@ def test_assistant_can_learn_who_it_works_for(package):
     with client_for(app) as client:
         names = [tool.name for tool in build_agent(package, client, model).nodes["tools"].bound.tools_by_name.values()]
     assert "current_user" not in names
+
+
+def test_only_a_successful_change_is_marked_for_the_widget(package):
+    tools = lambda client: {tool.name: tool for tool in build_tools(package, client)}  # noqa: E731
+    with client_for(FakeApp({"id": 7, "title": "Демо", "subtasks": []})) as client:
+        changed = tools(client)["complete_task_if_subtasks_done"].invoke({"task_id": 7})
+    assert changed.startswith('{"changed": true')  # first field: the widget finds it even in a cut result
+    with client_for(FakeApp({"id": 7, "title": "Демо", "subtasks": [{"id": 1, "completed": False}]})) as client:
+        refused = tools(client)["complete_task_if_subtasks_done"].invoke({"task_id": 7})
+    assert "changed" not in refused
