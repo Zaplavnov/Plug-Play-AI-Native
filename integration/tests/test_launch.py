@@ -16,7 +16,7 @@ PLAN = {
     "processes": [{"name": "api", "cwd": ".", "command": "node server.js"},
                   {"name": "web", "cwd": "web", "command": "npx vite --host 0.0.0.0"}],
     "env": {"PORT": "1717"}, "ui_port": 5173, "ui_path": "/", "api_port": 1717, "api_ready_path": "/api/health",
-    "notes": ["Вход: demo / demo."],
+    "browser_ports": [], "notes": ["Вход: demo / demo."],
 }
 
 
@@ -43,16 +43,23 @@ def test_plan_is_checked_against_the_repository(repo, changes, message):  # noqa
 def test_plan_becomes_two_containers_and_the_key_stays_out_of_the_files(repo):  # noqa: F811
     files = launch.render(launch.check_plan(Snapshot(repo, "HEAD"), plan()), project="pnp-demo-x", host_port=8730,
                           model_env={"OPENAI_MODEL": "m", "OPENAI_BASE_URL": "http://host.docker.internal:18000/v1"})
-    dockerfile = files["app/.pnp/Dockerfile"].splitlines()
+    dockerfile = files["pnp/Dockerfile"].splitlines()
     # Dependencies first, then the widget into the UI's node_modules, so the lock file is not touched.
     assert dockerfile.index("RUN cd web && npm ci") < next(
         index for index, line in enumerate(dockerfile) if "/app/web/node_modules/pnp-ai-react" in line)
     assert 'ENV AI_RUNTIME_URL="http://runtime:8717"' in dockerfile
-    assert "(cd /app/web && exec npx vite --host 0.0.0.0)" in files["app/.pnp/start.sh"]
+    assert "(cd /app/web && exec npx vite --host 0.0.0.0)" in files["pnp/start.sh"]
     compose = json.loads(files["compose.json"])
     assert compose["services"]["app"]["ports"] == ["127.0.0.1:8730:5173"]  # only the page, only on this machine
     assert "OPENAI_API_KEY" in compose["services"]["runtime"]["environment"]  # a name: the value comes from the environment
     assert "ports" not in compose["services"]["runtime"]
+
+
+def test_ports_fixed_in_the_code_are_published_under_their_own_numbers(repo):  # noqa: F811
+    fixed = launch.check_plan(Snapshot(repo, "HEAD"), plan(browser_ports=[5173, 1717]))
+    assert fixed.host_port(8730) == 5173
+    files = launch.render(fixed, project="x", host_port=fixed.host_port(8730), model_env={})
+    assert json.loads(files["compose.json"])["services"]["app"]["ports"] == ["127.0.0.1:1717:1717", "127.0.0.1:5173:5173"]
 
 
 def test_runtime_configuration_points_at_the_application_container(repo, tmp_path_factory):  # noqa: F811
@@ -71,7 +78,7 @@ def test_runtime_configuration_points_at_the_application_container(repo, tmp_pat
     assert config["application"]["base_url"] == "http://app:1717" and config["server"]["host"] == "0.0.0.0"
     assert (work / "config" / config["package"]).exists()
     assert "// ai" in (work / "app" / "web" / "vite.config.js").read_text(encoding="utf-8")  # the patch is applied
-    assert not (repo / ".pnp").exists()  # the checkout itself is not touched
+    assert (work / "pnp" / "pnp-ai-react.tgz").exists() and not (work / "app" / "pnp").exists()
 
 
 def test_supervisor_gives_the_logs_to_the_model_and_tries_again(repo, tmp_path, monkeypatch):  # noqa: F811
@@ -79,7 +86,7 @@ def test_supervisor_gives_the_logs_to_the_model_and_tries_again(repo, tmp_path, 
     monkeypatch.setattr(launch, "prepare", lambda *args, **kwargs: None)
     monkeypatch.setattr(launch, "compose", lambda *args, **kwargs: None)
     monkeypatch.setattr(launch, "start", lambda *args, **kwargs: next(outcomes))
-    (tmp_path / "app" / ".pnp").mkdir(parents=True)
+    (tmp_path / "pnp").mkdir()
     client = Script({**PLAN, "build": ["cd web && npm run build"]}, PLAN)
     patch = tmp_path / "assistant.patch"
     patch.write_text("+<AssistantWidget />", encoding="utf-8")
@@ -96,7 +103,7 @@ def test_supervisor_gives_up_after_the_allowed_attempts(repo, tmp_path, monkeypa
     monkeypatch.setattr(launch, "prepare", lambda *args, **kwargs: None)
     monkeypatch.setattr(launch, "compose", lambda *args, **kwargs: None)
     monkeypatch.setattr(launch, "start", lambda *args, **kwargs: ("ready", "no answer from: page"))
-    (tmp_path / "app" / ".pnp").mkdir(parents=True)
+    (tmp_path / "pnp").mkdir()
     with pytest.raises(ValueError, match="не запустилось за 2"):
         launch.launch(Script(PLAN, PLAN), "m", Snapshot(repo, "HEAD"), patch=repo / "package.json", config=None, widget=None,
                       workdir=tmp_path, host_port=8730, model_env={}, attempts=2, log=lambda line: None)

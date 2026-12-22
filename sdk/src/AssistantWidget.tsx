@@ -12,7 +12,7 @@ import {
   useAgUiSubmitInterruptResponses,
 } from "@assistant-ui/react-ag-ui";
 import type { AgUiInterrupt } from "@assistant-ui/react-ag-ui";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import styles from "./styles.css?inline";
 
 export type AssistantWidgetProps = {
@@ -195,9 +195,19 @@ export function AssistantWidget({
   const agent = useMemo(() => new HttpAgent({ url: endpoint, headers }), [endpoint, headersKey]);
   const runtime = useAgUiRuntime({ agent, joinAdjacentAssistantMessages: true });
 
+  // A modal dialog of the application (MUI, Radix and others) pulls focus back into itself when it sees
+  // focus land outside. The chat is not part of the dialog, so keep its focus events to itself.
+  const root = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const element = root.current;
+    const keep = (event: Event) => event.stopPropagation();
+    element?.addEventListener("focusin", keep);
+    return () => element?.removeEventListener("focusin", keep);
+  }, []);
+
   return (
     <AssistantRuntimeProvider runtime={runtime}>
-      <div className="pnp-root">
+      <div className="pnp-root" ref={root}>
         {open && (
           <section className="pnp-panel" aria-label={title}>
             <header className="pnp-header">

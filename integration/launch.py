@@ -68,7 +68,15 @@ class RunPlan(Record):
     api_port: int = Field(ge=1, le=65535)
     # A path of the API that answers without signing in; any status below 500 counts.
     api_ready_path: str = Field(pattern=r"^/\S*$")
+    browser_ports: list[int] = Field(max_length=4, description=(
+        "Ports the browser itself must reach under their own numbers on localhost, because the code fixes them: "
+        "an absolute API address in the frontend, an allowed CORS origin, a cookie or redirect address. "
+        "Empty when the page calls the API by relative URLs through the dev-server proxy"))
     notes: list[str] = Field(max_length=3)
+
+    def host_port(self, free):
+        """Where the page is published on this machine: its own port when the code fixes it, else a free one."""
+        return self.ui_port if self.ui_port in self.browser_ports else free
 
 
 PROMPT = """You work out how to run a web application locally for a demo, inside ONE Linux container.
@@ -93,6 +101,9 @@ The repository is copied to /app and commands run as root with bash.
   the application, except copying an example configuration the way the README says.
 - ui_port and ui_path: what the user opens. api_port: where the HTTP API listens.
   api_ready_path: an API path that answers without signing in.
+- browser_ports: check how the frontend finds the API. If it calls an absolute address such as
+  http://localhost:3001, list that port, and list ui_port too when the API allows only a fixed origin
+  (CORS, cookies). Leave it empty when the page uses relative URLs and the dev server proxies them.
 - env: variables the application needs (ports, development mode). No real secrets.
 Prefer the development mode that the README describes. `notes` are for the person who opens the demo, in
 Russian, at most three: test accounts to sign in with when the repository documents them, and what the demo
@@ -136,13 +147,18 @@ def render(plan, *, project, host_port, model_env):
     env = {**plan.env, "AI_RUNTIME_URL": f"http://runtime:{RUNTIME_PORT}"}
     modules = inside(plan.frontend) + "/node_modules/pnp-ai-react"
     # The widget goes in after the application's own dependencies, so their lock file stays untouched.
-    widget = f"mkdir -p {modules} && tar -xzf /app/.pnp/pnp-ai-react.tgz -C {modules} --strip-components=1"
+    widget = f"mkdir -p {modules} && tar -xzf /pnp/pnp-ai-react.tgz -C {modules} --strip-components=1"
+    # The launcher's own files come from a second build context, after the dependencies: a new widget or
+    # start script does not repeat the installation.
     dockerfile = [
         f"FROM {BASE_TAG}", 'SHELL ["/bin/bash", "-c"]', "WORKDIR /app",
         *(f"ENV {name}={json.dumps(value)}" for name, value in env.items()),
         "COPY . .",
-        *(f"RUN {command}" for command in [*plan.install, widget, *plan.build]),
-        'CMD ["bash", "/app/.pnp/start.sh"]', "",
+        *(f"RUN {command}" for command in plan.install),
+        "COPY --from=pnp pnp-ai-react.tgz /pnp/",
+        *(f"RUN {command}" for command in [widget, *plan.build]),
+        "COPY --from=pnp start.sh /pnp/",
+        'CMD ["bash", "/pnp/start.sh"]', "",
     ]
     start = ["#!/bin/bash", "# Every process of the application; the container stops as soon as one of them exits."]
     for process in plan.processes:
@@ -152,9 +168,10 @@ def render(plan, *, project, host_port, model_env):
         "name": project,
         "services": {
             "app": {
-                "build": {"context": "./app", "dockerfile": ".pnp/Dockerfile"},
+                "build": {"context": "./app", "dockerfile": "../pnp/Dockerfile", "additional_contexts": {"pnp": "./pnp"}},
                 "init": True,
-                "ports": [f"127.0.0.1:{host_port}:{plan.ui_port}"],
+                "ports": sorted({f"127.0.0.1:{host_port}:{plan.ui_port}",
+                                 *(f"127.0.0.1:{port}:{port}" for port in plan.browser_ports if port != plan.ui_port)}),
                 "depends_on": ["runtime"],
             },
             "runtime": {
@@ -168,8 +185,8 @@ def render(plan, *, project, host_port, model_env):
         "volumes": {"runtime-data": {}},
     }
     return {
-        "app/.pnp/Dockerfile": "\n".join(dockerfile),
-        "app/.pnp/start.sh": "\n".join(start),
+        "pnp/Dockerfile": "\n".join(dockerfile),
+        "pnp/start.sh": "\n".join(start),
         "compose.json": json.dumps(compose, ensure_ascii=False, indent=2) + "\n",
     }
 
@@ -267,8 +284,8 @@ def prepare(snapshot, *, patch, config, widget, workdir, api_port):
                              check=True, capture_output=True).stdout
     subprocess.run(["tar", "-x", "-C", str(app)], input=archive, check=True, capture_output=True)
     subprocess.run(["git", "apply", str(patch.resolve())], cwd=app, check=True, capture_output=True, text=True)
-    (app / ".pnp").mkdir()
-    shutil.copy(widget, app / ".pnp" / "pnp-ai-react.tgz")
+    (workdir / "pnp").mkdir(exist_ok=True)
+    shutil.copy(widget, workdir / "pnp" / "pnp-ai-react.tgz")
     (app / ".dockerignore").write_text("**/node_modules\n**/.venv\n.git\n", encoding="utf-8")
 
     document = yaml.safe_load(config.read_text(encoding="utf-8"))
@@ -297,12 +314,22 @@ def launch(client, model, snapshot, *, patch, config, widget, workdir, host_port
         plan = explore(client, model, messages, lambda text: check_plan(snapshot, text),
                        snapshot=snapshot, max_rounds=20, label=f"План запуска, попытка {attempt}")
         prepare(snapshot, patch=patch, config=config, widget=widget, workdir=workdir, api_port=plan.api_port)
-        for name, text in render(plan, project=project, host_port=host_port, model_env=model_env).items():
-            (workdir / name).write_text(text, encoding="utf-8")
         compose(workdir, "down", "--remove-orphans")
-        failure = start(workdir, plan, host_port, log=log)
+        port = plan.host_port(host_port)
+        for _ in range(10):  # Docker frees the ports of the demo it just stopped a moment later
+            busy = [number for number in {*plan.browser_ports} if not port_is_free(number)]
+            if not busy:
+                break
+            time.sleep(1)
+        if busy:
+            raise ValueError(f"приложение рассчитано на порты {sorted(busy)} этой машины, а они заняты: освободите их и повторите")
+        for name, text in render(plan, project=project, host_port=port, model_env=model_env).items():
+            (workdir / name).write_text(text, encoding="utf-8")
+        failure = start(workdir, plan, port, log=log)
         if failure is None:
-            return {"status": "running", "url": f"http://127.0.0.1:{host_port}{plan.ui_path}", "attempts": attempt,
+            # A fixed port usually comes with the origin "localhost", so open the page under that name.
+            host = "localhost" if port == plan.ui_port and plan.browser_ports else "127.0.0.1"
+            return {"status": "running", "url": f"http://{host}:{port}{plan.ui_path}", "attempts": attempt,
                     "plan": plan.model_dump(), "repairs": repairs, "notes": plan.notes}
         stage, logs = failure
         log(f"Попытка {attempt} не удалась ({stage}):\n{tail(logs, 15)}")
@@ -319,6 +346,15 @@ def from_container(url):
     for host in ("127.0.0.1", "localhost"):
         url = url.replace(f"://{host}:", "://host.docker.internal:")
     return url
+
+
+def port_is_free(port):
+    with socket.socket() as probe:
+        try:
+            probe.bind(("127.0.0.1", port))
+        except OSError:
+            return False
+    return True
 
 
 def free_port():
@@ -364,9 +400,11 @@ def main():
         if not args.widget:
             log("Сборка виджета…")
             pack_widget(widget)
-        log("Подготовка базового образа…")
-        subprocess.run(["docker", "build", "-q", "-t", BASE_TAG, "-"], input=BASE_IMAGE, text=True,
-                       check=True, capture_output=True)
+        # Built once: a rebuilt base would throw away the cached dependency layers of every demo.
+        if subprocess.run(["docker", "image", "inspect", BASE_TAG], capture_output=True).returncode:
+            log("Подготовка базового образа…")
+            subprocess.run(["docker", "build", "-q", "-t", BASE_TAG, "-"], input=BASE_IMAGE, text=True,
+                           check=True, capture_output=True)
         model_env = {"OPENAI_MODEL": args.model}
         if os.environ.get("OPENAI_BASE_URL"):
             model_env["OPENAI_BASE_URL"] = from_container(os.environ["OPENAI_BASE_URL"])
