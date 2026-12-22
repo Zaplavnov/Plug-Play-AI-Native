@@ -65,7 +65,8 @@ Two things have to be added:
    The widget calls the optional property `onDataChanged` after the assistant changed data. Pass it only
    when the component where you render the widget already has a function that reloads what the page shows
    (a refetch, a query-client invalidation, a store action): `onDataChanged={{() => reload()}}` with that
-   existing function. Otherwise leave the property out; never write new data-loading code.
+   existing function. When the application loads its data in one top-level component, render the widget
+   there so that it can call that function. Otherwise leave the property out; never write data-loading code.
    Match the file's quoting and indentation. The package pnp-ai-react is installed separately; do not edit
    package.json or lock files.
 2. A proxy of the path prefix /ai to the assistant runtime on the SAME origin the browser loads the

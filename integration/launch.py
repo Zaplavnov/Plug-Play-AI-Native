@@ -66,7 +66,7 @@ class RunPlan(Record):
     api_port: int = Field(ge=1, le=65535)
     # A path of the API that answers without signing in; any status below 500 counts.
     api_ready_path: str = Field(pattern=r"^/\S*$")
-    notes: list[str]
+    notes: list[str] = Field(max_length=3)
 
 
 PROMPT = """You work out how to run a web application locally for a demo, inside ONE Linux container.
@@ -83,14 +83,18 @@ The repository is copied to /app and commands run as root with bash.
 - processes: every long-running process of the application (API server, UI dev server). They run in the
   same container and reach each other at localhost, as on a developer's machine. The process that serves
   the page must listen on 0.0.0.0 (for Vite: `--host 0.0.0.0`), and so must the API.
-- The page must be served by the process whose configuration proxies /ai: an earlier stage added that
-  proxy and the chat widget to the code you read. Usually this is the UI dev server.
+- Before the build the launcher applies the assistant patch from the user's message (the chat widget and a
+  proxy of /ai) and installs the widget package. The files you read are the code BEFORE that patch. The page
+  must be served by the process whose configuration the patch gave the /ai proxy, usually the UI dev server.
   The launcher sets AI_RUNTIME_URL; do not set it.
+- Commands only install, build, seed and start. They never create or edit source or configuration files of
+  the application, except copying an example configuration the way the README says.
 - ui_port and ui_path: what the user opens. api_port: where the HTTP API listens.
   api_ready_path: an API path that answers without signing in.
 - env: variables the application needs (ports, development mode). No real secrets.
-Prefer the development mode that the README describes. Write `notes` in Russian: test accounts to sign in
-with when the repository documents them, and anything the demo cannot do.
+Prefer the development mode that the README describes. `notes` are for the person who opens the demo, in
+Russian, at most three: test accounts to sign in with when the repository documents them, and what the demo
+cannot do. Do not explain the plan there.
 Schema:
 """
 
@@ -102,7 +106,11 @@ The end of the logs:
 
 
 def inside(path):
-    return "/app" if path.strip("/") in {"", "."} else "/app/" + path.strip("/")
+    """A directory of the repository as a path in the container; the model may give either form."""
+    if path == "/app" or path.startswith("/app/"):
+        path = path[len("/app"):]
+    path = path.removeprefix("./").strip("/")
+    return "/app" if path in {"", "."} else "/app/" + path
 
 
 def check_plan(snapshot, text):
@@ -261,7 +269,8 @@ def prepare(snapshot, *, patch, config, widget, workdir, api_port):
 def launch(client, model, snapshot, *, patch, config, widget, workdir, host_port, model_env, attempts=4, log=print):
     """Plan, start, look at the result and repair until the demo answers. Returns the launch description."""
     messages = [{"role": "system", "content": PROMPT + json.dumps(RunPlan.model_json_schema())},
-                {"role": "user", "content": "Изучи репозиторий и составь план запуска."}]
+                {"role": "user", "content": "Изучи репозиторий и составь план запуска. Патч, который будет применён "
+                                            f"перед сборкой:\n{patch.read_text(encoding='utf-8')[:8000]}"}]
     project = f"pnp-demo-{workdir.name}".lower()
     repairs = []
     for attempt in range(1, attempts + 1):

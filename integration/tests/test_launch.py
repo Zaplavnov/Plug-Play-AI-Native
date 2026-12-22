@@ -26,7 +26,7 @@ def plan(**changes):
 
 @pytest.mark.parametrize("changes, message", [
     ({"frontend": "client"}, "no directory client"),
-    ({"frontend": "."}, None),  # the root has a package.json too
+    ({"frontend": "/app"}, None),  # the root has a package.json too; a container path is understood
     ({"processes": [{"name": "api", "cwd": "server", "command": "node ."}]}, "no directory server"),
     ({"processes": PLAN["processes"][:1] * 2}, "unique"),
     ({"env": {"AI_RUNTIME_URL": "http://evil.example"}}, "AI_RUNTIME_URL"),
@@ -34,7 +34,7 @@ def plan(**changes):
 def test_plan_is_checked_against_the_repository(repo, changes, message):  # noqa: F811
     snapshot = Snapshot(repo, "HEAD")
     if message is None:
-        assert launch.check_plan(snapshot, plan(**changes)).frontend == "."
+        assert launch.check_plan(snapshot, plan(**changes)).frontend == "/app"
     else:
         with pytest.raises(ValueError, match=message):
             launch.check_plan(snapshot, plan(**changes))
@@ -81,12 +81,15 @@ def test_supervisor_gives_the_logs_to_the_model_and_tries_again(repo, tmp_path, 
     monkeypatch.setattr(launch, "start", lambda *args, **kwargs: next(outcomes))
     (tmp_path / "app" / ".pnp").mkdir(parents=True)
     client = Script({**PLAN, "build": ["cd web && npm run build"]}, PLAN)
-    result = launch.launch(client, "m", Snapshot(repo, "HEAD"), patch=None, config=None, widget=None, workdir=tmp_path,
+    patch = tmp_path / "assistant.patch"
+    patch.write_text("+<AssistantWidget />", encoding="utf-8")
+    result = launch.launch(client, "m", Snapshot(repo, "HEAD"), patch=patch, config=None, widget=None, workdir=tmp_path,
                            host_port=8730, model_env={}, log=lambda line: None)
     assert result["attempts"] == 2 and result["url"] == "http://127.0.0.1:8730/"
     assert result["repairs"][0]["stage"] == "build" and result["plan"]["build"] == []
     # The second request to the model carries the failed plan and the end of the logs.
     assert "Missing script: build" in client.requests[-1][-1]["content"]
+    assert "<AssistantWidget />" in client.requests[0][1]["content"]  # the model plans for the patched code
 
 
 def test_supervisor_gives_up_after_the_allowed_attempts(repo, tmp_path, monkeypatch):  # noqa: F811
@@ -95,5 +98,5 @@ def test_supervisor_gives_up_after_the_allowed_attempts(repo, tmp_path, monkeypa
     monkeypatch.setattr(launch, "start", lambda *args, **kwargs: ("ready", "no answer from: page"))
     (tmp_path / "app" / ".pnp").mkdir(parents=True)
     with pytest.raises(ValueError, match="не запустилось за 2"):
-        launch.launch(Script(PLAN, PLAN), "m", Snapshot(repo, "HEAD"), patch=None, config=None, widget=None,
+        launch.launch(Script(PLAN, PLAN), "m", Snapshot(repo, "HEAD"), patch=repo / "package.json", config=None, widget=None,
                       workdir=tmp_path, host_port=8730, model_env={}, attempts=2, log=lambda line: None)
