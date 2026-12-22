@@ -29,6 +29,9 @@ SURVEY = {"app": {"name": "Demo", "description": "Демо.", "authentication": 
     {"id": "list_items", "method": "GET", "path": "/items", "title": "Список", "effect": "read", "behavior": "Читает."}]}
 
 
+FAIL_PATCH = {"fail": True}
+
+
 def writer(path: Path, document) -> list[str]:
     """A command that stands in for a model stage: writes the stage's result and a log line."""
     text = document if isinstance(document, str) else json.dumps(document, ensure_ascii=False)
@@ -41,7 +44,20 @@ def fake_commands(project, stage, *, model, git_url=None):
     if stage == "propose":
         return [writer(project.file("catalog.json"), CATALOG)]
     if stage == "patch":
-        return [[sys.executable, "-c", "import sys; print('Ошибка: модель недоступна'); sys.exit(1)"]]
+        if FAIL_PATCH["fail"]:
+            return [[sys.executable, "-c", "import sys; print('Ошибка: модель недоступна'); sys.exit(1)"]]
+        return [writer(project.file("assistant.patch"), "diff --git a/x b/x\n")]
+    if stage == "generate":
+        package = {"operations": [{"capability_id": "list_items", "title": "Показать товары", "inputSchema": {},
+                                   "steps": [{"method": "GET", "path": "/items"}]}]}
+        config = "application: {name: Demo, base_url: http://127.0.0.1:8000}\npackage: package.approved.json\n"
+        return [writer(project.file("package.approved.json"), package), writer(project.file("pnp.yaml"), config)]
+    if stage == "launch":
+        project.file("demo").mkdir(exist_ok=True)
+        launched = {"url": "http://127.0.0.1:8730/", "attempts": 2, "notes": [], "repairs": [{"attempt": 1, "stage": "build", "logs": "x"}]}
+        return [writer(project.file("demo/compose.json"), {}), writer(project.file("demo/launch.json"), launched)]
+    if stage == "stop":
+        return [writer(project.file("stopped"), "yes")]
     raise AssertionError(stage)
 
 
@@ -133,3 +149,29 @@ def test_page_is_served(panel):
     client, _ = panel
     assert "Панель разработчика" in client.get("/").text
     assert client.get("/api/settings").json()["model"] == "m"
+
+
+def test_demo_starts_after_tools_and_patch_and_stops_when_its_inputs_change(panel, monkeypatch):
+    client, runner = panel
+    monkeypatch.setattr("pnp_panel.stages.apply_approval_to_package", lambda project: None)
+    monkeypatch.setitem(FAIL_PATCH, "fail", False)
+    pid = upload(client, {"server.js": "x"}).json()["id"]
+    run = lambda stage: (client.post(f"/api/projects/{pid}/stages/{stage}/run"), finish(client, runner, pid))[1]  # noqa: E731
+    run("survey"), run("propose")
+    client.put(f"/api/projects/{pid}/approval", json={"capabilities": {"list_items": {"approved": True}}})
+    # The demo needs both the tools and the patch.
+    assert client.post(f"/api/projects/{pid}/stages/launch/run").status_code == 400
+    run("generate"), run("patch")
+    state = run("launch")
+    assert state["stages"]["launch"]["status"] == "done"
+    assert state["summary"]["launch"]["url"] == "http://127.0.0.1:8730/" and state["summary"]["launch"]["attempts"] == 2
+
+    # New tools: the running demo is stopped and the step is open again; the patch stays valid.
+    state = run("generate")
+    assert (client.workspace / pid / "stopped").exists()
+    assert state["stages"]["launch"]["status"] == "pending" and "launch" not in state["summary"]
+    assert state["stages"]["patch"]["status"] == "done"
+
+    run("launch")
+    state = client.post(f"/api/projects/{pid}/demo/stop").json()
+    assert state["stages"]["launch"]["status"] == "pending" and "launch" not in state["summary"]

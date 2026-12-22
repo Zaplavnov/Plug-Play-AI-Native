@@ -82,6 +82,7 @@
         <li><b>Одобрение</b>: вы решаете, что разрешить и где спрашивать пользователя.</li>
         <li><b>Генерация</b> инструментов ассистента и конфигурации движка.</li>
         <li><b>Патч</b>, который добавляет в приложение чат-виджет.</li>
+        <li><b>Запуск демо</b>: приложение с ассистентом поднимается в Docker.</li>
       </ol>
       <p class="muted">Начните с формы слева.</p>
     </div>
@@ -89,7 +90,8 @@
 </div>
 <script>
 const TITLES = {source: 'Код приложения', survey: 'Разведка: действия API', propose: 'Предложения для ассистента',
-                approve: 'Одобрение', generate: 'Инструменты и конфигурация', patch: 'Патч для приложения'};
+                approve: 'Одобрение', generate: 'Инструменты и конфигурация', patch: 'Патч для приложения',
+                launch: 'Запуск демо'};
 const STATUS = {pending: 'не начат', running: 'выполняется…', done: 'готово', failed: 'ошибка'};
 let current = location.hash.slice(1) || null;   // id of the open project, kept in the address
 let listed = '';         // signature of the drawn project list
@@ -263,10 +265,27 @@ async function patchBody(project) {
   ];
 }
 
+function launchBody(project, busy) {
+  const launch = project.summary.launch;
+  const stop = el('button', {className: 'secondary', textContent: 'Остановить демо', disabled: busy});
+  stop.onclick = () => act(stop, () => api(`/api/projects/${project.id}/demo/stop`, {method: 'POST'}));
+  const again = runButton(project, 'launch', 'Запустить демо', !busy);
+  again.textContent = 'Пересобрать и запустить';
+  return [
+    el('p', {}, 'Приложение с ассистентом работает: ',
+      el('a', {href: launch.url, target: '_blank', rel: 'noopener', textContent: launch.url}),
+      '. Чат открывается кнопкой в правом нижнем углу страницы.'),
+    launch.attempts > 1 ? el('details', {}, el('summary', {textContent: `Запустилось с ${launch.attempts}-й попытки: что исправлено`}),
+      launch.repairs.map((repair) => el('pre', {textContent: `Попытка ${repair.attempt}, этап ${repair.stage}:\n${repair.logs}`}))) : null,
+    launch.notes.length ? el('ul', {}, launch.notes.map((note) => el('li', {className: 'muted', textContent: note}))) : null,
+    el('div', {className: 'row'}, stop, again),
+  ];
+}
+
 async function draw(project) {
   const stages = project.stages, busy = Object.values(stages).some((record) => record.status === 'running');
   const done = (stage) => stages[stage].status === 'done';
-  const body = {source: [el('p', {className: 'muted', textContent: project.source})], survey: [], propose: [], approve: [], generate: [], patch: []};
+  const body = {source: [el('p', {className: 'muted', textContent: project.source})], survey: [], propose: [], approve: [], generate: [], patch: [], launch: []};
   for (const stage of Object.keys(body)) if (stages[stage].status === 'running') body[stage].push(await logView(project, stage));
 
   body.survey.push(el('p', {textContent: 'Модель читает код и находит каждое действие HTTP API: метод, путь, параметры, поведение.'}));
@@ -287,6 +306,10 @@ async function draw(project) {
   body.patch.push(el('p', {textContent: 'Модель находит, куда в коде приложения поставить чат-виджет и прокси, и готовит патч. Код приложения при этом не меняется.'}));
   body.patch.push(el('div', {className: 'row'}, runButton(project, 'patch', 'Подготовить патч', done('source') && !busy)));
   if (done('patch')) body.patch.push(...await patchBody(project));
+
+  body.launch.push(el('p', {textContent: 'Платформа сама разбирается, как запустить приложение, собирает его в Docker вместе с патчем и движком ассистента и следит за запуском. Если что-то не собралось или не поднялось, она читает журналы и исправляет план запуска. Первый запуск занимает несколько минут.'}));
+  if (done('launch') && project.summary.launch) body.launch.push(...launchBody(project, busy));
+  else body.launch.push(el('div', {className: 'row'}, runButton(project, 'launch', 'Запустить демо', done('generate') && done('patch') && !busy)));
 
   const remove = el('button', {className: 'link', textContent: 'Удалить приложение'});
   remove.onclick = () => { if (confirm(`Удалить «${project.name}» и все его результаты?`)) act(remove, async () => {

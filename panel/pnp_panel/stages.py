@@ -40,6 +40,12 @@ def commands(project: Project, stage: str, *, git_url: str | None = None, model:
                              "--config-output", out("pnp.yaml"), "--base-url", "http://127.0.0.1:8000")]
     if stage == "patch":
         return [stage_script("patch", repo, "--model", model, "--output", out("assistant.patch"))]
+    demo = ["--workdir", out("demo")]
+    if stage == "launch":
+        return [stage_script("launch", repo, "--patch", out("assistant.patch"), "--config", out("pnp.yaml"),
+                             "--model", model, *demo)]
+    if stage == "stop":
+        return [stage_script("launch", "--down", *demo)]
     raise ProjectError(f"Этап {stage} не запускается командой.")
 
 
@@ -95,6 +101,8 @@ class Runner:
         if stage != "source" and not self.model:
             raise ProjectError("Не задана модель: запустите панель с переменной OPENAI_MODEL.")
         lines = self.build(project, stage, model=self.model, **options)
+        if stage != "launch":
+            self.stop_demo(project)  # the demo was built from results that are about to change
         project.reset_after(stage)
         project.update(stage, status="running", error=None, started=now(), finished=None)
         thread = threading.Thread(target=self._run, args=(project, stage, lines), daemon=True)
@@ -118,6 +126,15 @@ class Runner:
             error = f"{type(failure).__name__}: {failure}"
             print(f"stage {stage} of {project.id} failed: {error}", file=sys.stderr)
         project.update(stage, status="failed" if error else "done", error=error, finished=now())
+
+    def stop_demo(self, project: Project) -> None:
+        """Stop the containers of the project's demo, if it has one."""
+        if not project.file("demo/compose.json").exists():
+            return
+        with project.log("stop").open("w", encoding="utf-8") as log:
+            for line in self.build(project, "stop", model=self.model):
+                subprocess.run(line, stdout=log, stderr=subprocess.STDOUT, cwd=project.root, env=STAGE_ENVIRONMENT)
+        project.file("demo/launch.json").unlink(missing_ok=True)
 
     def wait(self, project: Project, timeout: float = 30) -> None:
         thread = self.threads.get(project.id)

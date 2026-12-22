@@ -12,7 +12,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 # The workflow in the order the developer goes through it.
-STAGES = ("source", "survey", "propose", "approve", "generate", "patch")
+STAGES = ("source", "survey", "propose", "approve", "generate", "patch", "launch")
 MAX_ARCHIVE_BYTES = 200 * 1024 * 1024
 GIT_URL = re.compile(r"^https://[A-Za-z0-9.-]+(:\d+)?/[A-Za-z0-9._~/-]+$")
 
@@ -50,7 +50,10 @@ class Project:
 
     @property
     def state(self) -> dict:
-        return json.loads(self.file("state.json").read_text(encoding="utf-8"))
+        state = json.loads(self.file("state.json").read_text(encoding="utf-8"))
+        for stage in STAGES:  # a project created before a stage existed
+            state["stages"].setdefault(stage, {"status": "pending", "error": None, "started": None, "finished": None})
+        return state
 
     def update(self, stage: str | None = None, **fields) -> dict:
         """Change the project's state, or one stage's when ``stage`` is given."""
@@ -70,8 +73,11 @@ class Project:
             "approve": ["approval.yaml", "catalog.approved.json"],
             "generate": ["package.json", "package.approved.json", "pnp.yaml"],
             "patch": ["assistant.patch"],
+            "launch": ["demo/launch.json"],
         }
-        for later in STAGES[STAGES.index(stage) + 1:]:
+        # The patch is made from the code alone, so new proposals or tools leave it valid.
+        chain = [name for name in STAGES if name != "patch"] if stage not in {"source", "patch"} else STAGES
+        for later in chain[chain.index(stage) + 1:]:
             for name in outputs.get(later, []):
                 self.file(name).unlink(missing_ok=True)
             self.update(later, status="pending", error=None, started=None, finished=None)

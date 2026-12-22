@@ -41,6 +41,9 @@ def overview(project: Project) -> dict:
     if project.file("assistant.patch").exists():
         patch = project.file("assistant.patch").read_text(encoding="utf-8")
         summary["patch"] = {"files": patch.count("diff --git ")}
+    if project.file("demo/launch.json").exists():
+        launch = project.read_json("demo/launch.json")
+        summary["launch"] = {key: launch[key] for key in ("url", "attempts", "notes", "repairs")}
     return {**state, "summary": summary}
 
 
@@ -104,17 +107,29 @@ def create_app(workspace: Path, runner: Runner | None = None) -> FastAPI:
         project = find(project_id)
         if any(record["status"] == "running" for record in project.state["stages"].values()):
             raise HTTPException(400, "Дождитесь окончания текущего этапа.")
+        runner.stop_demo(project)
         projects.delete(project)
+
+    @app.post("/api/projects/{project_id}/demo/stop")
+    def stop_demo(project_id: str):
+        project = find(project_id)
+        if project.state["stages"]["launch"]["status"] == "running":
+            raise HTTPException(400, "Дождитесь окончания запуска.")
+        runner.stop_demo(project)
+        project.update("launch", status="pending", error=None, started=None, finished=None)
+        return overview(project)
 
     @app.post("/api/projects/{project_id}/stages/{stage}/run", status_code=202)
     def run_stage(project_id: str, stage: str):
         project = find(project_id)
-        if stage not in {"survey", "propose", "generate", "patch"}:
+        # What a stage is built on. The patch needs only the code; the demo needs the tools and the patch.
+        needs = {"survey": ["source"], "propose": ["survey"], "generate": ["approve"], "patch": ["source"],
+                 "launch": ["generate", "patch"]}
+        if stage not in needs:
             raise HTTPException(404, "Такого этапа нет.")
         stages = project.state["stages"]
-        previous = STAGES[STAGES.index(stage) - 1] if stage != "patch" else "source"
-        if stages[previous]["status"] != "done":
-            raise HTTPException(400, "Сначала завершите предыдущий этап.")
+        if any(stages[name]["status"] != "done" for name in needs[stage]):
+            raise HTTPException(400, "Сначала завершите предыдущие этапы.")
         guarded(lambda: runner.start(project, stage))
         return overview(project)
 
@@ -170,6 +185,7 @@ def create_app(workspace: Path, runner: Runner | None = None) -> FastAPI:
         if any(record["status"] == "running" for record in project.state["stages"].values()):
             raise HTTPException(400, "Дождитесь окончания текущего этапа.")
         document = guarded(lambda: save_approval(project, decisions.capabilities))
+        runner.stop_demo(project)
         project.reset_after("approve")
         project.update("approve", status="done", error=None, started=now(), finished=now())
         return {"approved": sum(item["approved"] for item in document["capabilities"].values())}
