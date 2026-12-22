@@ -1,0 +1,60 @@
+diff --git a/src/containers/PrivateRoutesContainer.tsx b/src/containers/PrivateRoutesContainer.tsx
+--- a/src/containers/PrivateRoutesContainer.tsx
++++ b/src/containers/PrivateRoutesContainer.tsx
+@@ -8,6 +8,7 @@
+   TypegenDisabled,
+ } from "xstate";
+ import MainLayout from "../components/MainLayout";
++import { AssistantWidget } from "pnp-ai-react";
+ import PrivateRoute from "../components/PrivateRoute";
+ import TransactionsContainer from "./TransactionsContainer";
+ import UserSettingsContainer from "./UserSettingsContainer";
+@@ -61,6 +62,7 @@
+   }, [sendNotifications]);
+ 
+   return (
++    <React.Fragment>
+     <MainLayout notificationsService={notificationsService} authService={authService}>
+       <UserOnboardingContainer
+         authService={authService}
+@@ -93,6 +95,8 @@
+         </PrivateRoute>
+       </Switch>
+     </MainLayout>
++      {isLoggedIn && <AssistantWidget endpoint="/ai/agent" />}
++    </React.Fragment>
+   );
+ };
+ 
+diff --git a/src/setupProxy.js b/src/setupProxy.js
+--- a/src/setupProxy.js
++++ b/src/setupProxy.js
+@@ -2,6 +2,12 @@
+ require("dotenv").config();
+ 
+ module.exports = function (app) {
++  app.use(
++    createProxyMiddleware("/ai", {
++      target: process.env.AI_RUNTIME_URL || "http://127.0.0.1:8717",
++      pathRewrite: { "^/ai(?=/|$)": "" },
++    })
++  );
+   app.use(
+     createProxyMiddleware(["/login", "/callback", "/logout", "/checkAuth", "graphql"], {
+       target: `http://localhost:${process.env.BACKEND_PORT}`,
+diff --git a/vite.config.ts b/vite.config.ts
+--- a/vite.config.ts
++++ b/vite.config.ts
+@@ -12,6 +12,12 @@
+     },
+     server: {
+       port: 3000,
++      proxy: {
++        "/ai": {
++          target: process.env.AI_RUNTIME_URL || "http://127.0.0.1:8717",
++          rewrite: (path) => path.replace(/^\/ai(?=\/|$)/, ""),
++        },
++      },
+     },
+     build: {
+       outDir: "build",
