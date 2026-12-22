@@ -40,9 +40,13 @@ class OperationError(ValueError):
     """The operation cannot be executed as requested."""
 
 
+# The value of an optional input the caller left out: the request field is not sent.
+_OMITTED = object()
+
+
 def _value_of(value, inputs: dict, responses: dict) -> Any:
     if isinstance(value, InputValue):
-        return inputs[value.name]
+        return inputs.get(value.name, _OMITTED)
     if isinstance(value, Constant):
         return value.value
     if isinstance(value, ResponseField):
@@ -53,6 +57,8 @@ def _value_of(value, inputs: dict, responses: dict) -> Any:
     if isinstance(value, AppendUnique):
         existing = _value_of(value.source, inputs, responses)
         item = _value_of(value.item, inputs, responses)
+        if item is _OMITTED:
+            return _OMITTED
         if not isinstance(existing, list) or not all(isinstance(part, str) for part in [*existing, item]):
             raise OperationError("append_unique requires a list of strings and a string")
         if item.casefold() in {part.casefold() for part in existing}:
@@ -62,10 +68,15 @@ def _value_of(value, inputs: dict, responses: dict) -> Any:
 
 
 def check_inputs(operation: Operation, inputs: dict) -> None:
-    if set(inputs) != set(operation.inputs):
-        raise OperationError(f"{operation.capability_id}: required inputs are {sorted(operation.inputs)}")
-    for name, field in operation.inputs.items():
-        if type(inputs[name]) is not _TYPES[field.type]:
+    required = {name for name, field in operation.inputs.items() if field.required}
+    if not required <= set(inputs) <= set(operation.inputs):
+        raise OperationError(
+            f"{operation.capability_id}: required inputs are {sorted(required)}, "
+            f"optional are {sorted(set(operation.inputs) - required)}"
+        )
+    for name, value in inputs.items():
+        field = operation.inputs[name]
+        if type(value) is not _TYPES[field.type]:
             raise OperationError(f"{operation.capability_id}: {name} must be {field.type}")
 
 
@@ -100,7 +111,13 @@ def run_operation(operation: Operation, inputs: dict, client: httpx.Client) -> d
         body = None
         if step.body is not None:
             body = {key: _value_of(value, inputs, responses) for key, value in step.body.items()}
-        reply = client.request(step.method, path, json=body, headers=AGENT_HEADERS)
+            body = {key: value for key, value in body.items() if value is not _OMITTED}
+        query = {key: _value_of(value, inputs, responses) for key, value in (step.query or {}).items()}
+        query = {
+            key: str(value).lower() if isinstance(value, bool) else value
+            for key, value in query.items() if value is not _OMITTED
+        }
+        reply = client.request(step.method, path, params=query or None, json=body, headers=AGENT_HEADERS)
         trace.append({"step": step.id, "method": step.method, "path": path, "http_status": reply.status_code})
         if not reply.is_success:
             return {

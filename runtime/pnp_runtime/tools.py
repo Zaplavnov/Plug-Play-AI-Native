@@ -21,6 +21,7 @@ def describe(operation: Operation) -> str:
 
 def _make_tool(operation: Operation, client: httpx.Client, audit: Callable[[dict], None] | None) -> BaseTool:
     def call(**inputs) -> str:
+        inputs = {name: value for name, value in inputs.items() if value is not None}  # null means "not given"
         try:
             outcome = run_operation(operation, inputs, client)
         except OperationError as error:

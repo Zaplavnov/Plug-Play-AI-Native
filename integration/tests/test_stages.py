@@ -112,7 +112,7 @@ def surveyed(snapshot):
 
 SCENARIO = {"id": "complete_task_when_ready", "title": "Завершить задачу, если подзадачи закрыты",
             "kind": "scenario", "uses": ["get_task", "complete_task"],
-            "inputs": [{"name": "task_id", "type": "integer", "description": "Задача."}],
+            "inputs": [{"name": "task_id", "type": "integer", "description": "Задача.", "required": True}],
             "behavior": "Читает задачу и завершает её, если все подзадачи выполнены.",
             "value": "Не даёт закрыть незаконченную работу.", "uncertainty": []}
 
@@ -150,10 +150,27 @@ def test_generation_keeps_approved_inputs_and_writes_runtime_config(surveyed):
     renamed["operations"][0]["steps"][1]["path_params"]["id"]["name"] = "id"
     client = Script(renamed, operation({"task_id": {"type": "integer", "description": "Задача."}}))
     package = generate(client, "m", catalog, workers=1)
-    assert "inputs must be exactly {'task_id': 'integer'}" in client.requests[1][-1]["content"]
+    assert "must be exactly {'task_id': ('integer', True)}" in client.requests[1][-1]["content"]
     published = package.operations[0]
     assert published.review_required and published.input_schema["required"] == ["task_id"]
     assert published.steps[1].only_if_all_true.field == "done"
 
     config = runtime_config(catalog, base_url="http://127.0.0.1:1717", package="package.approved.json", model="m")
     assert 'name: "Tracker"' in config and 'base_url: "http://127.0.0.1:1717"' in config
+
+
+def test_generation_supports_optional_inputs_and_query(surveyed):
+    search = {"id": "find_task", "title": "Найти задачу", "kind": "atomic", "uses": ["get_task"],
+              "inputs": [{"name": "task_id", "type": "integer", "description": "Задача.", "required": True},
+                         {"name": "fields", "type": "string", "description": "Какие поля вернуть.", "required": False}],
+              "behavior": "Читает задачу; fields уходит в query.", "value": "Быстрый просмотр.", "uncertainty": []}
+    catalog = propose(Script({"capabilities": [search], "coverage_notes": []}), "m", surveyed)
+    reply = {"operations": [{"capability_id": "find_task", "inputs": {
+        "task_id": {"type": "integer", "description": "Задача."},
+        "fields": {"type": "string", "description": "Какие поля вернуть.", "required": False}},
+        "steps": [{**step("task", "GET", "/api/tasks/:id"), "query": {"fields": {"kind": "input", "name": "fields"}}}]}]}
+    published = generate(Script(reply), "m", catalog, workers=1).operations[0]
+    assert published.input_schema["required"] == ["task_id"]
+    assert set(published.input_schema["properties"]) == {"task_id", "fields"}
+    assert "required" not in published.input_schema["properties"]["fields"]
+    assert published.steps[0].query["fields"].name == "fields"

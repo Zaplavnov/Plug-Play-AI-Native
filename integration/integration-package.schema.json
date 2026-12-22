@@ -135,6 +135,11 @@
           "minLength": 1,
           "title": "Description",
           "type": "string"
+        },
+        "required": {
+          "default": true,
+          "title": "Required",
+          "type": "boolean"
         }
       },
       "required": [
@@ -322,6 +327,30 @@
           "title": "Path Params",
           "type": "object"
         },
+        "query": {
+          "anyOf": [
+            {
+              "patternProperties": {
+                "^[a-zA-Z][a-zA-Z0-9_]*$": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/InputValue"
+                    },
+                    {
+                      "$ref": "#/$defs/Constant"
+                    }
+                  ]
+                }
+              },
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Query"
+        },
         "body": {
           "anyOf": [
             {
@@ -406,7 +435,7 @@
       "items": {
         "$ref": "#/$defs/PublishedOperation"
       },
-      "maxItems": 24,
+      "maxItems": 40,
       "minItems": 1,
       "title": "Operations",
       "type": "array"

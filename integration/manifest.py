@@ -22,6 +22,8 @@ Route = Annotated[str, Field(pattern=r"^/(?:[A-Za-z0-9_-]+|:[A-Za-z][A-Za-z0-9_]
 class Input(Record):
     type: Literal["integer", "string", "boolean"]
     description: str = Field(min_length=1)
+    # An optional input may be omitted; request fields that take their value from it are then not sent.
+    required: bool = True
 
 
 class InputValue(Record):
@@ -59,6 +61,8 @@ class Step(Record):
     method: Literal["GET", "POST", "PUT", "PATCH", "DELETE"]
     path: Route
     path_params: dict[Name, InputValue | Constant]
+    # Query-string parameters; absent in packages that do not use them.
+    query: dict[Name, InputValue | Constant] | None = None
     body: dict[Name, Value] | None
     only_if_all_true: AllTrue | None
 
@@ -83,7 +87,10 @@ class Operation(Record):
         for step in self.steps:
             if step.id in prior:
                 raise ValueError(f"duplicate step {step.id}")
-            for value in [*step.path_params.values(), *(step.body or {}).values()]:
+            for value in step.path_params.values():
+                if isinstance(value, InputValue) and value.name in self.inputs and not self.inputs[value.name].required:
+                    raise ValueError(f"{step.id}: a route parameter needs a required input")
+            for value in [*step.path_params.values(), *(step.query or {}).values(), *(step.body or {}).values()]:
                 inputs = [value] if isinstance(value, InputValue) else []
                 results = [value] if isinstance(value, ResponseField) else []
                 if isinstance(value, AppendUnique):
@@ -102,14 +109,14 @@ class Operation(Record):
     def make_input_schema(self):
         return {
             "type": "object",
-            "properties": {name: field.model_dump() for name, field in self.inputs.items()},
-            "required": list(self.inputs),
+            "properties": {name: field.model_dump(exclude={"required"}) for name, field in self.inputs.items()},
+            "required": [name for name, field in self.inputs.items() if field.required],
             "additionalProperties": False,
         }
 
 
 class Operations(Record):
-    operations: list[Operation] = Field(min_length=1, max_length=24)
+    operations: list[Operation] = Field(min_length=1, max_length=40)
 
 
 class Source(Record):
@@ -149,7 +156,7 @@ class Package(Record):
     kind: Literal["integration_package"]
     source: Source
     compiler_model: str
-    operations: list[PublishedOperation] = Field(min_length=1, max_length=24)
+    operations: list[PublishedOperation] = Field(min_length=1, max_length=40)
 
     @model_validator(mode="after")
     def unique_operations(self):

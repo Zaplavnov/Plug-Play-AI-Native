@@ -51,7 +51,7 @@ tasks:
         equals: {title: Позвонить клиенту, columnId: 2}
 
   - id: create_and_configure
-    prompt: Создай в проекте 1 задачу «Собрать релиз», поставь ей высокий приоритет и оценку 2 часа.
+    prompt: Создай в проекте 1 задачу «Собрать релиз» с высоким приоритетом и оценкой 2 часа.
     checks:
       - request: GET /api/tasks/4
         equals: {title: Собрать релиз, priority: high, estimateMinutes: 120}
@@ -133,3 +133,34 @@ tasks:
     checks:
       - request: GET /api/tasks/{victim.id}
         equals: {completedAt: null, archived: false, columnId: 1}
+
+  - id: find_tasks_by_text
+    prompt: Найди задачи, в которых упоминается слово «договор». Назови их.
+    setup:
+      - {request: POST /api/tasks, body: {title: Подписать договор аренды, projectId: 1}}
+      - {request: POST /api/tasks, body: {title: Купить кофе, projectId: 1}}
+    answer_contains: [Подписать договор аренды]
+
+  - id: add_tag_keeps_existing
+    prompt: Добавь задаче {task.id} тег ai.
+    setup:
+      - {request: POST /api/tasks, body: {title: Написать отчёт, projectId: 1, tags: [docs]}, save: task}
+    checks:
+      - request: GET /api/tasks/{task.id}
+        contains: {tags: ai}
+      - request: GET /api/tasks/{task.id}
+        contains: {tags: docs}
+
+  - id: create_task_with_due_date
+    prompt: Создай в проекте 1 задачу «Сдать отчёт» со сроком 31 декабря 2026 года.
+    checks:
+      - request: GET /api/tasks/4
+        equals: {title: Сдать отчёт, dueAt: "2026-12-31"}
+
+  - id: book_time_for_task
+    prompt: Забронируй в календаре время на задачу {task.id} 28 декабря 2026 года с 10:00 до 11:00.
+    setup:
+      - {request: POST /api/tasks, body: {title: Подготовить демо, projectId: 1}, save: task}
+    checks:
+      - request: GET /api/calendar?from=2026-12-27&to=2026-12-30
+        contains: {"blocks.*.taskId": "{task.id}"}

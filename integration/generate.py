@@ -27,9 +27,12 @@ Return one operation per capability, with capability_id equal to the capability'
 Use exactly the methods and paths of the capability's bindings, each at least once, in the order the
 behavior requires. Every step has id, method, path, path_params, body, only_if_all_true.
 Use null for an absent body or guard and {} for no path parameters. GET and DELETE have no body.
-Declare the capability's inputs with the same names and types; every input must be used.
-Map body fields to the API's actual parameter names from the bindings. Send only the fields the
-capability is about. A value is {"kind":"input","name":...}, {"kind":"constant","value":...},
+Declare the capability's inputs with the same names, types and required flags; every input must be used.
+Map query and body fields to the API's actual parameter names from the bindings and put each where the
+binding says it belongs: "query" is an object of name -> input or constant (omit it or use null when
+there are none), body fields go to "body". Send only the fields the capability is about. A field fed
+by an optional input is left out of the request when the user omits that input; path parameters need
+required inputs. A value is {"kind":"input","name":...}, {"kind":"constant","value":...},
 {"kind":"response_field","step":...,"field":...} for a top-level field of an earlier response, or
 {"kind":"append_unique","source":<response_field>,"item":<input or constant>} to add one item to a list
 read earlier. Guard a write with only_if_all_true when the behavior requires that every item of an
@@ -49,10 +52,10 @@ def compile_batch(client, model, catalog, batch, label):
             sorted(operations.operations, key=lambda op: op.capability_id),
             sorted(batch, key=lambda item: item["id"]),
         ):
-            declared = {item["name"]: item["type"] for item in capability.get("inputs", [])}
-            actual = {name: field.type for name, field in operation.inputs.items()}
+            declared = {item["name"]: (item["type"], item.get("required", True)) for item in capability.get("inputs", [])}
+            actual = {name: (field.type, field.required) for name, field in operation.inputs.items()}
             if declared and declared != actual:
-                raise ValueError(f"{operation.capability_id}: inputs must be exactly {declared}")
+                raise ValueError(f"{operation.capability_id}: inputs (type, required) must be exactly {declared}")
         return operations.operations
 
     return explore(
