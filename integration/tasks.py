@@ -17,6 +17,7 @@ Read them before trusting the number.
 import argparse
 import json
 import os
+import re
 import sys
 from pathlib import Path
 
@@ -39,7 +40,8 @@ Rules:
   Leave `expect_tools` and `forbid_tools` empty: the assistant is judged by the result, not by the route.
 - The application is not reset between tasks. Give every record a task creates, in setup or through the
   prompt, a name that contains the literal text {run}; it is replaced by a token unique to the attempt.
-  Never rely on the application being empty and never check the size of a list.
+  Never rely on the application being empty and never check the size of a list. Tasks of a suite
+  that registers a new user in its `setup` may leave {run} out: that user's data starts empty.
 - `setup` and `checks` use only the requests listed under "API", written as "METHOD /path" with real
   values or {name.field} references to a JSON response saved earlier with `save`. A check is a GET.
   Bodies follow the parameters of the request exactly.
@@ -48,11 +50,14 @@ Rules:
   maps over a list (`"*.title"` is the list of titles; use `contains`/`excludes` with it). Compare single
   fields the task is about, never a whole record: a record carries ids and dates the task cannot know.
 - A task about a capability that only reads must put a fact from its setup into `answer_contains`.
+  Expect a name or a number there, never a date: the assistant writes dates the way people do.
 - `prompt` is what a person would type, in Russian, naming records by their names, never by ids.
 - When the application requires signing in, the suite-level `setup` registers a NEW user whose name or
   email contains {run} and signs in, saving the response; `headers` carries the credential into every
   later request, for example {"Authorization": "Bearer {login.token}"} with the real field of the
-  response. An application without sign-in gets an empty `setup` and `headers`.
+  response. A session cookie that the
+  sign-in sets is kept and sent by itself: leave `headers` empty then. An application without sign-in gets
+  an empty `setup` and `headers`.
 - `confirm` is "approve"; add one task with "reject" for a destructive capability and check that
   nothing changed.
 Return JSON {"setup": [...], "headers": {...}, "tasks": [...]} with no prose; a suite-level setup step
@@ -67,6 +72,8 @@ def check_tasks(text, *, routes, capabilities, client=None):
     except (TypeError, ValidationError) as error:
         raise ValueError(f"not a suite: {error}") from error
     tasks, problems = suite.tasks, []
+    # Every attempt of a suite that registers its own user starts with that user's empty data.
+    fresh_user = "{run}" in json.dumps([step.body for step in suite.setup])
     if suite.app is not None:
         problems.append("leave `app` out: the suite runs against a running application")
     problems += [f"setup: {step.request} is not a request of the application" for step in suite.setup
@@ -88,7 +95,10 @@ def check_tasks(text, *, routes, capabilities, client=None):
                  for path, value in expected.items() if isinstance(value, dict)]
         if whole:
             problems.append(f"{task.id}: compare fields such as \"*.title\", not whole records")
-        if "{run}" not in json.dumps([task.prompt, [step.body for step in task.setup]], ensure_ascii=False):
+        if any(re.fullmatch(r"\d{4}-\d{2}-\d{2}.*", str(text)) for text in task.answer_contains):
+            problems.append(f"{task.id}: the assistant writes dates the way people do; expect a name or a number")
+        named = json.dumps([task.prompt, [step.body for step in task.setup]], ensure_ascii=False)
+        if "{run}" not in named and not fresh_user:
             problems.append(f"{task.id}: name the records of the task with {{run}}")
     missing = set(capabilities) - {task.capability for task in tasks}
     if missing:

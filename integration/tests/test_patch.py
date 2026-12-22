@@ -8,7 +8,7 @@ import pytest
 from test_stages import Script  # puts the stage modules on the path
 
 from discover import Snapshot  # noqa: E402
-from patch import Plan, apply_plan, plan_patch, unified  # noqa: E402
+from patch import Plan, apply_plan, plan_patch, proxy_prefix, unified  # noqa: E402
 
 APP = """import { Toaster } from 'sonner';
 
@@ -90,3 +90,10 @@ def test_checked_plan_becomes_a_patch_that_git_applies(repo):
 def test_plans_that_do_more_or_less_than_connecting_are_rejected(repo, broken, message):
     with pytest.raises(ValueError, match=message):
         apply_plan(Snapshot(repo, "HEAD"), Plan.model_validate(broken))
+
+
+def test_the_assistant_moves_under_the_path_of_a_scoped_session_cookie():
+    """A cookie set with path "/api" does not reach /ai: the endpoint and the proxy go under /api."""
+    assert proxy_prefix('<AssistantWidget endpoint="/ai/agent" />') == "/ai"
+    assert proxy_prefix("<AssistantWidget endpoint='/api/pnp-ai/agent' onDataChanged={reload} />") == "/api/pnp-ai"
+    assert proxy_prefix('<AssistantWidget endpoint="/elsewhere" />') is None

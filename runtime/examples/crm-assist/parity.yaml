@@ -1,0 +1,67 @@
+# Parity with the assistant the application shipped with (github.com/jayavarmaS/CRM-assist, MIT).
+# Its agent had twelve tools; each task below is one of them, asked the way a user would ask.
+# The suite runs against a running demo: pnp-eval pnp.yaml parity.yaml --base-url http://127.0.0.1:PORT
+tasks:
+  - id: get_customer
+    prompt: Покажи карточку клиента C004.
+    answer_contains: [Emily Johnson, CloudSoft]
+
+  - id: search_customers
+    prompt: Найди клиента из компании VisionAI.
+    answer_contains: [Sophia Taylor]
+
+  - id: get_all_customers
+    prompt: Сколько у нас всего клиентов и кто из них работает в FutureLabs?
+    answer_contains: ["10", Emma White]
+
+  - id: get_lead
+    prompt: Что со сделкой L007? Кто её ведёт и на какую она сумму?
+    answer_contains: [Bob, "15"]
+
+  - id: get_leads_by_customer
+    prompt: Какие сделки есть у клиента Michael Brown?
+    answer_contains: [L005, "25"]
+
+  - id: get_all_leads
+    prompt: У какой сделки самая большая сумма?
+    answer_contains: [L008]
+
+  - id: update_lead_status
+    prompt: Переведи сделку клиента Emma White в статус Won.
+    setup:
+      - {request: PUT /api/leads/L010/status, body: {status: New}}
+    checks:
+      - request: GET /api/customers/C010
+        equals: {"leads.0.status": Won}
+
+  - id: update_lead_assigned_to
+    prompt: Передай сделку клиента Olivia Davis менеджеру Bob.
+    setup:
+      - {request: PUT /api/leads/L006/assign, body: {assigned_to: Charlie}}
+    checks:
+      - request: GET /api/customers/C006
+        equals: {"leads.0.assigned_to": Bob}
+
+  - id: add_note
+    prompt: Добавь клиенту James Anderson заметку «Перезвонить по договору {run}».
+    checks:
+      - request: GET /api/customers/C007/notes
+        contains: {"*.note": "Перезвонить по договору {run}"}
+
+  - id: get_notes
+    prompt: Какие заметки есть по клиенту Daniel Thomas?
+    answer_contains: [discount]
+
+  - id: get_leads_by_status
+    prompt: Перечисли идентификаторы всех сделок в статусе Lost.
+    setup:
+      - {request: PUT /api/leads/L004/status, body: {status: Lost}}
+      - {request: PUT /api/leads/L009/status, body: {status: Lost}}
+    answer_contains: [L004, L009]
+
+  - id: get_leads_by_assigned_to
+    prompt: Какие сделки ведёт Alice? Назови их идентификаторы.
+    setup:
+      - {request: PUT /api/leads/L001/assign, body: {assigned_to: Alice}}
+      - {request: PUT /api/leads/L003/assign, body: {assigned_to: Alice}}
+    answer_contains: [L001, L003]

@@ -10,6 +10,7 @@ import argparse
 import difflib
 import json
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -88,12 +89,23 @@ Two things have to be added:
    `dependencies`. Never write a proxy by hand and never edit dependency manifests (package.json,
    requirements.txt, pyproject.toml, lock files). If the production server has no ready proxy, leave it
    alone and say in `notes` that production needs a reverse-proxy rule for /ai in front of the application.
+   A session cookie that the server sets with a `path` other than "/" (for example path: "/api") is sent by
+   the browser only under that path, so /ai would arrive without it. Find where the cookie is set; when it
+   has such a path, use "<cookie path>/pnp-ai" instead of /ai everywhere: endpoint="/api/pnp-ai/agent" and
+   a proxy of /api/pnp-ai that strips that prefix. Register it BEFORE the application's own rule for the
+   cookie path (in a Vite `server.proxy` object the first matching key wins).
 Use only identifiers that exist in the file you edit: read the whole component before you add to it.
 Read the files before you edit them. Each edit replaces `find`, a fragment that occurs exactly once in the
 file, with `replace`; keep `find` short (a few lines) and copy it from the file character for character.
 Do not reformat, rename or fix anything else. Use Russian for `why` and `notes`.
 Return one JSON object with no prose. Schema:
 """
+
+
+def proxy_prefix(text):
+    """The path prefix the widget talks to, read from its `endpoint`: /ai, or /api/pnp-ai under a cookie path."""
+    found = re.search(r"""endpoint=["'{`]+((?:/[\w.-]+)*/(?:pnp-)?ai)/agent\b""", text)
+    return found.group(1) if found else None
 
 
 def text_of(snapshot, path):
@@ -130,10 +142,11 @@ def apply_plan(snapshot, plan):
         line[2:] for old, new in changed.values()
         for line in difflib.ndiff(old.splitlines(), new.splitlines()) if line.startswith("- ") and line[2:].strip()
     ]
-    if "pnp-ai-react" not in added or "<AssistantWidget" not in added or ENDPOINT not in added:
+    prefix = proxy_prefix(added)
+    if "pnp-ai-react" not in added or "<AssistantWidget" not in added or not prefix:
         raise ValueError(f"the widget is not added: import it from pnp-ai-react and render it with endpoint {ENDPOINT}")
-    if RUNTIME_VARIABLE not in added or "/ai" not in added.replace(ENDPOINT, ""):
-        raise ValueError(f"the proxy is not added: forward /ai to the address in {RUNTIME_VARIABLE}")
+    if RUNTIME_VARIABLE not in added or prefix not in re.sub(r"endpoint=\S+", "", added):
+        raise ValueError(f"the proxy is not added: forward {prefix} to the address in {RUNTIME_VARIABLE}")
     if len(removed) > 6:
         raise ValueError(f"the patch removes or rewrites {len(removed)} lines; only add what is needed")
     if added.count("\n") + 1 > MAX_ADDED_LINES:

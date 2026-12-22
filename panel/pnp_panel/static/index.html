@@ -33,10 +33,10 @@
   .running .badge { background: #e9effd; color: var(--accent); }
   .failed .badge { background: #fde4e1; color: var(--bad); }
   .status { font-size: 13px; color: var(--muted); margin-left: 8px; font-weight: 400; }
-  .steps { display: flex; gap: 4px; margin: 14px 0 18px; padding: 0; list-style: none; }
-  .steps li { flex: 1; min-width: 0; padding: 8px 10px; border-radius: 8px; background: #fff; border: 1px solid var(--line);
+  .steps { display: grid; grid-template-columns: repeat(auto-fit, minmax(112px, 1fr)); gap: 4px; margin: 14px 0 18px; padding: 0; list-style: none; }
+  .steps li { min-width: 0; padding: 8px; border-radius: 8px; background: #fff; border: 1px solid var(--line);
               font-size: 12px; color: var(--muted); cursor: pointer; border-top: 3px solid #e4e7ec; }
-  .steps li b { display: block; color: #1d2433; font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .steps li b { display: block; color: #1d2433; font-size: 12px; white-space: nowrap; }
   .steps li.done { border-top-color: var(--ok); }
   .steps li.running { border-top-color: var(--accent); }
   .steps li.failed { border-top-color: var(--bad); }
@@ -201,7 +201,7 @@ function stepper(project, next) {
     const status = project.stages[key].status;
     return el('li', {className: `${status}${key === next ? ' next' : ''}`,
       onclick: () => { opened[key] = true; shown = ''; refresh().then(() => document.getElementById(`stage-${key}`)?.scrollIntoView({behavior: 'smooth'})); }},
-      el('b', {textContent: `${index + 1}. ${SHORT[key]}`}), key === next && status !== 'running' ? 'ваш ход' : STATUS[status]);
+      el('b', {textContent: `${index + 1} ${SHORT[key]}`}), key === next && status !== 'running' ? 'ваш ход' : STATUS[status]);
   }));
 }
 
@@ -322,9 +322,11 @@ function launchBody(project, busy) {
   const again = runButton(project, 'launch', 'Запустить демо', !busy);
   again.textContent = 'Пересобрать и запустить';
   return [
-    el('p', {}, 'Приложение с ассистентом работает: ',
-      el('a', {href: launch.url, target: '_blank', rel: 'noopener', textContent: launch.url}),
-      '. Чат открывается кнопкой в правом нижнем углу страницы.'),
+    launch.alive === false
+      ? el('p', {className: 'error', textContent: `Демо больше не отвечает по адресу ${launch.url}: контейнер остановился. Запустите его заново.`})
+      : el('p', {}, 'Приложение с ассистентом работает: ',
+          el('a', {href: launch.url, target: '_blank', rel: 'noopener', textContent: launch.url}),
+          '. Чат открывается кнопкой в правом нижнем углу страницы.'),
     launch.attempts > 1 ? el('details', {}, el('summary', {textContent: `Запустилось с ${launch.attempts}-й попытки: что исправлено`}),
       launch.repairs.map((repair) => el('pre', {textContent: `Попытка ${repair.attempt}, этап ${repair.stage}:\n${repair.logs}`}))) : null,
     launch.notes.length ? el('ul', {}, launch.notes.map((note) => el('li', {className: 'muted', textContent: note}))) : null,
@@ -383,7 +385,7 @@ async function draw(project) {
     approve: summary.approve && `разрешено: ${summary.approve.approved}`,
     generate: summary.generate && `инструментов: ${summary.generate.tools}`,
     patch: summary.patch && `файлов в патче: ${summary.patch.files}`,
-    launch: summary.launch && summary.launch.url,
+    launch: summary.launch && (summary.launch.alive === false ? 'демо остановилось' : summary.launch.url),
     evaluate: summary.evaluate && `решено задач: ${solved(summary.evaluate)} из ${summary.evaluate.tasks}`,
   };
   // The step the developer should act on: the first one that is not done and can be started.

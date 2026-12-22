@@ -5,6 +5,7 @@ import {
   ErrorPrimitive,
   MessagePrimitive,
   ThreadPrimitive,
+  useAuiState,
 } from "@assistant-ui/react";
 import {
   useAgUiInterrupts,
@@ -80,7 +81,26 @@ function TextPart({ text }: { text: string }) {
 
 function ToolPart({ toolCallId, toolName, result }: { toolCallId: string; toolName: string; result?: unknown }) {
   useEffect(() => reportChange(toolCallId, toolName, result), [toolCallId, toolName, result]);
+  const running = useAuiState((state) => state.thread.isRunning);
+  const paused = useAgUiInterrupts().length > 0;
+  // A call paused for consent comes again after the answer; the first copy never gets a result.
+  if (result === undefined && !running && !paused) return null;
   return <div className="pnp-tool">{result === undefined ? "⏳" : "✓"} {toolName}</div>;
+}
+
+/** A value only the application understands: a UUID, a database key, a long hash. */
+function opaque(value: unknown) {
+  return typeof value === "string" && /^[0-9a-f]{12,}$|^[0-9a-f]{8}-[0-9a-f]{4}-/i.test(value);
+}
+
+function Arguments({ args }: { args: [string, unknown][] }) {
+  return (
+    <ul className="pnp-confirm-args">
+      {args.map(([name, value]) => (
+        <li key={name}>{name}: {String(value)}</li>
+      ))}
+    </ul>
+  );
 }
 
 function UserMessage() {
@@ -130,11 +150,13 @@ function Confirmations() {
       {interrupts.flatMap(actionRequests).map((request, index) => (
         <div key={index}>
           <div className="pnp-confirm-title">{request.description ?? request.name}</div>
-          <ul className="pnp-confirm-args">
-            {Object.entries(request.args).map(([name, value]) => (
-              <li key={name}>{name}: {String(value)}</li>
-            ))}
-          </ul>
+          <Arguments args={Object.entries(request.args).filter(([, value]) => !opaque(value))} />
+          {Object.values(request.args).some(opaque) && (
+            <details className="pnp-confirm-more">
+              <summary>Идентификаторы</summary>
+              <Arguments args={Object.entries(request.args).filter(([, value]) => opaque(value))} />
+            </details>
+          )}
         </div>
       ))}
       <div className="pnp-confirm-actions">

@@ -33,6 +33,7 @@ from pydantic import Field
 
 from discover import Record, Snapshot, git
 from llm import explore
+from patch import proxy_prefix
 
 REPOSITORY = Path(__file__).resolve().parents[1]
 RUNTIME_PORT = 8717
@@ -194,7 +195,8 @@ def render(plan, *, project, host_port, model_env, api_host_port=None):
     ]
     start = ["#!/bin/bash", "# Every process of the application; the container stops as soon as one of them exits."]
     for process in plan.processes:
-        start.append(f"(cd {inside(process.cwd)} && exec {process.command}) > >(sed -u 's/^/[{process.name}] /') 2>&1 &")
+        # No `exec`: a command may be a chain such as "node seed.js && npm start".
+        start.append(f"(cd {inside(process.cwd)} && {process.command}) > >(sed -u 's/^/[{process.name}] /') 2>&1 &")
     start += ["wait -n", "exit 1", ""]
     compose = {
         "name": project,
@@ -274,7 +276,7 @@ def container_logs(workdir, plan):
     return "\n".join(part for part in parts if part)
 
 
-def start(workdir, plan, host_port, *, wait_seconds=240, log=print):
+def start(workdir, plan, host_port, *, wait_seconds=240, log=print, prefix="/ai"):
     """Build and start the containers. Returns None when everything answers, else (stage, logs)."""
     log("Сборка образов…")
     built, output = build(workdir, log)
@@ -299,8 +301,8 @@ def start(workdir, plan, host_port, *, wait_seconds=240, log=print):
         checks = {
             f"API {api_url}": code.isdigit() and 100 <= int(code) < 500,
             f"page :{plan.ui_port}{plan.ui_path}": answers(f"http://127.0.0.1:{host_port}{plan.ui_path}"),
-            f"assistant through the page's /ai proxy (:{plan.ui_port}/ai/health)":
-                answers(f"http://127.0.0.1:{host_port}/ai/health"),
+            f"assistant through the page's {prefix} proxy (:{plan.ui_port}{prefix}/health)":
+                answers(f"http://127.0.0.1:{host_port}{prefix}/health"),
         }
         if all(checks.values()):
             return None
@@ -346,8 +348,13 @@ def prepare(snapshot, *, patch, config, widget, workdir, api_port):
     (target / "pnp.yaml").write_text(yaml.safe_dump(document, allow_unicode=True, sort_keys=False), encoding="utf-8")
 
 
-def launch(client, model, snapshot, *, patch, config, widget, workdir, host_port, model_env, attempts=4, log=print):
-    """Plan, start, look at the result and repair until the demo answers. Returns the launch description."""
+def launch(client, model, snapshot, *, patch, config, widget, workdir, host_port, model_env, attempts=4, log=print,
+           known=None):
+    """Plan, start, look at the result and repair until the demo answers. Returns the launch description.
+
+    `known` is the plan of an earlier successful launch of this application: it is tried before the model
+    is asked, so a relaunch does not repeat the repairs of the first one.
+    """
     messages = [{"role": "system", "content": PROMPT + json.dumps(RunPlan.model_json_schema())},
                 {"role": "user", "content": "Изучи репозиторий и составь план запуска. Патч, который будет применён "
                                             f"перед сборкой:\n{patch.read_text(encoding='utf-8')[:8000]}"}]
@@ -355,8 +362,15 @@ def launch(client, model, snapshot, *, patch, config, widget, workdir, host_port
     project = "pnp-demo-" + hashlib.sha1(str(workdir).encode()).hexdigest()[:10]
     repairs = []
     for attempt in range(1, attempts + 1):
-        plan = explore(client, model, messages, lambda text: check_plan(snapshot, text),
-                       snapshot=snapshot, max_rounds=20, label=f"План запуска, попытка {attempt}")
+        plan = None
+        if known and attempt == 1:
+            try:
+                plan = check_plan(snapshot, json.dumps(known))
+                log("План прошлого удачного запуска: пробую его без обращения к модели.")
+            except ValueError:
+                pass  # the code changed since; plan anew
+        plan = plan or explore(client, model, messages, lambda text: check_plan(snapshot, text),
+                               snapshot=snapshot, max_rounds=20, label=f"План запуска, попытка {attempt}")
         prepare(snapshot, patch=patch, config=config, widget=widget, workdir=workdir, api_port=plan.api_port)
         compose(workdir, "down", "--remove-orphans")
         port = plan.host_port(host_port)
@@ -371,7 +385,8 @@ def launch(client, model, snapshot, *, patch, config, widget, workdir, host_port
         for name, text in render(plan, project=project, host_port=port, model_env=model_env,
                                  api_host_port=ports[plan.api_port]).items():
             (workdir / name).write_text(text, encoding="utf-8")
-        failure = start(workdir, plan, port, log=log)
+        failure = start(workdir, plan, port, log=log,
+                        prefix=proxy_prefix(patch.read_text(encoding="utf-8")) or "/ai")
         if failure is None:
             # A fixed port usually comes with the origin "localhost", so open the page under that name.
             host = "localhost" if port == plan.ui_port and plan.browser_ports else "127.0.0.1"
@@ -462,17 +477,20 @@ def main():
         if os.environ.get("OPENAI_BASE_URL"):
             model_env["OPENAI_BASE_URL"] = from_container(os.environ["OPENAI_BASE_URL"])
         started = time.monotonic()
+        kept = workdir / "plan.json"
         try:
             with OpenAI(timeout=600, max_retries=1) as client:
                 result = launch(client, args.model, Snapshot(repo, args.ref), patch=args.patch, config=args.config,
                                 widget=widget, workdir=workdir, host_port=args.port or free_port(),
-                                model_env=model_env, attempts=args.attempts, log=log)
+                                model_env=model_env, attempts=args.attempts, log=log,
+                                known=json.loads(kept.read_text(encoding="utf-8")) if kept.exists() else None)
         except ValueError as error:
             remember(workdir, started, started=False, error=str(error))
             raise
         remember(workdir, started, started=True, attempts=result["attempts"],
                  failed_at=[repair["stage"] for repair in result["repairs"]])
         (workdir / "launch.json").write_text(json.dumps(result, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        kept.write_text(json.dumps(result["plan"], ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         log(f"Демо запущено: {result['url']} (попыток: {result['attempts']})")
         for note in result["notes"]:
             log(f"  ! {note}")

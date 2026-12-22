@@ -48,7 +48,7 @@ def test_plan_becomes_two_containers_and_the_key_stays_out_of_the_files(repo):  
     assert dockerfile.index("RUN cd web && npm ci") < next(
         index for index, line in enumerate(dockerfile) if "/app/web/node_modules/pnp-ai-react" in line)
     assert 'ENV AI_RUNTIME_URL="http://runtime:8717"' in dockerfile
-    assert "(cd /app/web && exec npx vite --host 0.0.0.0)" in files["pnp/start.sh"]
+    assert "(cd /app/web && npx vite --host 0.0.0.0)" in files["pnp/start.sh"]
     compose = json.loads(files["compose.json"])
     assert compose["services"]["app"]["ports"] == ["127.0.0.1:8730:5173"]  # only the page, only on this machine
     assert "OPENAI_API_KEY" in compose["services"]["runtime"]["environment"]  # a name: the value comes from the environment
@@ -97,6 +97,25 @@ def test_supervisor_gives_the_logs_to_the_model_and_tries_again(repo, tmp_path, 
     # The second request to the model carries the failed plan and the end of the logs.
     assert "Missing script: build" in client.requests[-1][-1]["content"]
     assert "<AssistantWidget />" in client.requests[0][1]["content"]  # the model plans for the patched code
+
+
+def test_a_relaunch_starts_from_the_plan_that_worked_before(repo, tmp_path, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(launch, "prepare", lambda *args, **kwargs: None)
+    monkeypatch.setattr(launch, "compose", lambda *args, **kwargs: None)
+    monkeypatch.setattr(launch, "start", lambda *args, **kwargs: None)
+    (tmp_path / "pnp").mkdir()
+    patch = tmp_path / "assistant.patch"
+    patch.write_text("+<AssistantWidget />", encoding="utf-8")
+    client = Script()  # the model is not asked at all
+    result = launch.launch(client, "m", Snapshot(repo, "HEAD"), patch=patch, config=None, widget=None, workdir=tmp_path,
+                           host_port=8730, model_env={}, log=lambda line: None, known=PLAN)
+    assert result["attempts"] == 1 and client.requests == []
+    # A plan that no longer fits the code is dropped and the model plans anew.
+    stale = {**PLAN, "frontend": "gone"}
+    client = Script(PLAN)
+    launch.launch(client, "m", Snapshot(repo, "HEAD"), patch=patch, config=None, widget=None, workdir=tmp_path,
+                  host_port=8730, model_env={}, log=lambda line: None, known=stale)
+    assert len(client.requests) == 1
 
 
 def test_supervisor_gives_up_after_the_allowed_attempts(repo, tmp_path, monkeypatch):  # noqa: F811

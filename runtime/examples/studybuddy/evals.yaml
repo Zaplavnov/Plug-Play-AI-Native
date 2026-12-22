@@ -1,0 +1,588 @@
+# Written by tasks.py from the approved catalog. Read the tasks before trusting the result.
+tasks:
+- id: list_notes
+  prompt: Покажи конспекты в папке «Лекции {run}».
+  capability: list_notes
+  setup:
+  - request: POST /api/folders/
+    body:
+      name: Лекции {run}
+    save: folder
+  - request: POST /api/notes/
+    body:
+      title: Оптика {run}
+      content: Интерференция световых волн
+      folder_id: '{folder.id}'
+  answer_contains:
+  - Оптика {run}
+- id: search_notes
+  prompt: Найди конспекты по тексту chlorophyll{run}.
+  capability: search_notes
+  setup:
+  - request: POST /api/notes/
+    body:
+      title: Ботаника {run}
+      content: 'Метка поиска: chlorophyll{run}'
+  answer_contains:
+  - Ботаника {run}
+- id: get_note
+  prompt: Открой конспект «Термодинамика {run}» и покажи его текст.
+  capability: get_note
+  setup:
+  - request: POST /api/notes/
+    body:
+      title: Термодинамика {run}
+      content: Энтропия изолированной системы не убывает.
+  answer_contains:
+  - Энтропия изолированной системы не убывает.
+- id: list_todos
+  prompt: Покажи мои задачи с состоянием выполнения и закреплением.
+  capability: list_todos
+  setup:
+  - request: POST /api/todos/
+    body:
+      title: Практикум {run}
+      description: Подготовить гербарий
+      pinned: true
+  answer_contains:
+  - Практикум {run}
+- id: get_todo
+  prompt: Открой задачу «Доклад {run}», покажи описание и срок.
+  capability: get_todo
+  setup:
+  - request: POST /api/todos/
+    body:
+      title: Доклад {run}
+      description: Сравнить климатические пояса
+      due_date: '2030-05-12'
+  answer_contains:
+  - Сравнить климатические пояса
+  - '2030-05-12'
+- id: create_todo
+  prompt: Создай задачу «Экзамен {run}» с описанием «Повторить определения» и сроком
+    2030-06-10.
+  capability: create_todo
+  checks:
+  - request: GET /api/todos/
+    contains:
+      '*.title': Экзамен {run}
+      '*.description': Повторить определения
+      '*.due_date': '2030-06-10'
+- id: set_todo_completed
+  prompt: Отметь задачу «Чтение {run}» выполненной. Подзадачи и остальные сведения
+    не меняй.
+  capability: set_todo_completed
+  setup:
+  - request: POST /api/todos/
+    body:
+      title: Чтение {run}
+      description: Глава пять
+      pinned: true
+      due_date: '2030-01-20'
+      subtasks:
+      - title: Выписки {run}
+        completed: false
+    save: todo
+  checks:
+  - request: GET /api/todos/{todo.id}
+    equals:
+      completed: true
+      title: Чтение {run}
+      description: Глава пять
+      pinned: true
+      due_date: '2030-01-20'
+    contains:
+      subtasks.*.title: Выписки {run}
+      subtasks.*.completed: false
+- id: complete_todo_if_subtasks_done
+  prompt: Заверши задачу «Отчёт {run}», только если все её подзадачи выполнены. Остальное
+    сохрани.
+  capability: complete_todo_if_subtasks_done
+  setup:
+  - request: POST /api/todos/
+    body:
+      title: Отчёт {run}
+      description: Лабораторная работа
+      pinned: true
+      subtasks:
+      - title: Расчёты {run}
+        completed: true
+    save: todo
+  checks:
+  - request: GET /api/todos/{todo.id}
+    equals:
+      completed: true
+      description: Лабораторная работа
+      pinned: true
+    contains:
+      subtasks.*.title: Расчёты {run}
+      subtasks.*.completed: true
+- id: complete_todo_if_subtasks_done_blocked
+  prompt: Заверши задачу «Проект {run}» только при выполнении всех подзадач; иначе
+    ничего не меняй.
+  capability: complete_todo_if_subtasks_done
+  setup:
+  - request: POST /api/todos/
+    body:
+      title: Проект {run}
+      completed: false
+      subtasks:
+      - title: Макет {run}
+        completed: false
+    save: todo
+  checks:
+  - request: GET /api/todos/{todo.id}
+    equals:
+      completed: false
+    contains:
+      subtasks.*.title: Макет {run}
+      subtasks.*.completed: false
+- id: set_todo_pinned
+  prompt: Закрепи задачу «Семинар {run}», сохрани все остальные сведения.
+  capability: set_todo_pinned
+  setup:
+  - request: POST /api/todos/
+    body:
+      title: Семинар {run}
+      description: Подготовить тезисы
+      completed: true
+      due_date: '2030-03-01'
+      subtasks:
+      - title: План {run}
+        completed: true
+    save: todo
+  checks:
+  - request: GET /api/todos/{todo.id}
+    equals:
+      pinned: true
+      completed: true
+      description: Подготовить тезисы
+      due_date: '2030-03-01'
+    contains:
+      subtasks.*.title: План {run}
+- id: rename_todo
+  prompt: Переименуй задачу «Черновик {run}» в «Чистовик {run}», ничего другого не
+    меняй.
+  capability: rename_todo
+  setup:
+  - request: POST /api/todos/
+    body:
+      title: Черновик {run}
+      description: Не потерять описание
+      completed: true
+      pinned: true
+      due_date: '2030-04-02'
+      subtasks:
+      - title: Проверка {run}
+        completed: false
+    save: todo
+  checks:
+  - request: GET /api/todos/{todo.id}
+    equals:
+      title: Чистовик {run}
+      description: Не потерять описание
+      completed: true
+      pinned: true
+      due_date: '2030-04-02'
+    contains:
+      subtasks.*.title: Проверка {run}
+- id: set_todo_due_date
+  prompt: Установи задаче «Реферат {run}» срок 2030-11-15, сохрани остальные поля.
+  capability: set_todo_due_date
+  setup:
+  - request: POST /api/todos/
+    body:
+      title: Реферат {run}
+      description: История науки
+      completed: true
+      pinned: true
+      subtasks:
+      - title: Источники {run}
+        completed: true
+    save: todo
+  checks:
+  - request: GET /api/todos/{todo.id}
+    equals:
+      due_date: '2030-11-15'
+      title: Реферат {run}
+      description: История науки
+      completed: true
+      pinned: true
+    contains:
+      subtasks.*.title: Источники {run}
+- id: edit_todo_description
+  prompt: Замени описание задачи «Эссе {run}» на «Сопоставить две точки зрения». Остальное
+    не меняй.
+  capability: edit_todo_description
+  setup:
+  - request: POST /api/todos/
+    body:
+      title: Эссе {run}
+      description: Старый текст
+      completed: true
+      pinned: true
+      due_date: '2030-09-01'
+      subtasks:
+      - title: Введение {run}
+        completed: true
+    save: todo
+  checks:
+  - request: GET /api/todos/{todo.id}
+    equals:
+      description: Сопоставить две точки зрения
+      title: Эссе {run}
+      completed: true
+      pinned: true
+      due_date: '2030-09-01'
+    contains:
+      subtasks.*.title: Введение {run}
+- id: add_subtask
+  prompt: Добавь в задачу «Подготовка {run}» невыполненную подзадачу «Прочитать методичку
+    {run}».
+  capability: add_subtask
+  setup:
+  - request: POST /api/todos/
+    body:
+      title: Подготовка {run}
+    save: todo
+  checks:
+  - request: GET /api/todos/{todo.id}
+    contains:
+      subtasks.*.title: Прочитать методичку {run}
+      subtasks.*.completed: false
+- id: set_subtask_completed
+  prompt: В задаче «Практика {run}» отметь подзадачу «Решить пример {run}» выполненной,
+    саму задачу не завершай.
+  capability: set_subtask_completed
+  setup:
+  - request: POST /api/todos/
+    body:
+      title: Практика {run}
+    save: todo
+  - request: POST /api/todos/{todo.id}/subtasks
+    body:
+      title: Решить пример {run}
+    save: subtask
+  checks:
+  - request: GET /api/todos/{todo.id}
+    equals:
+      completed: false
+    contains:
+      subtasks.*.title: Решить пример {run}
+      subtasks.*.completed: true
+- id: rename_subtask
+  prompt: В задаче «Повторение {run}» переименуй подзадачу «Старый пункт {run}» в
+    «Новый пункт {run}», сохрани её выполнение.
+  capability: rename_subtask
+  setup:
+  - request: POST /api/todos/
+    body:
+      title: Повторение {run}
+    save: todo
+  - request: POST /api/todos/{todo.id}/subtasks
+    body:
+      title: Старый пункт {run}
+      completed: true
+  checks:
+  - request: GET /api/todos/{todo.id}
+    contains:
+      subtasks.*.title: Новый пункт {run}
+      subtasks.*.completed: true
+    excludes:
+      subtasks.*.title: Старый пункт {run}
+- id: list_timetable
+  prompt: Покажи расписание занятий с временем и местом.
+  capability: list_timetable
+  setup:
+  - request: POST /api/timetable/
+    body:
+      day: Понедельник
+      start_time: 09:00
+      end_time: '10:30'
+      subject: Геология {run}
+      type: Лекция
+      location: Аудитория 314
+  answer_contains:
+  - Геология {run}
+  - 09:00
+  - Аудитория 314
+- id: create_timetable_entry
+  prompt: 'Добавь занятие «Астрономия {run}»: вторник, 14:00–15:30, тип «Семинар»,
+    место «Обсерватория».'
+  capability: create_timetable_entry
+  checks:
+  - request: GET /api/timetable/
+    contains:
+      '*.subject': Астрономия {run}
+      '*.day': Вторник
+      '*.start_time': '14:00'
+      '*.end_time': '15:30'
+      '*.type': Семинар
+      '*.location': Обсерватория
+- id: delete_timetable_entry
+  prompt: Удали из расписания занятие «Отменённая лекция {run}».
+  capability: delete_timetable_entry
+  setup:
+  - request: POST /api/timetable/
+    body:
+      day: Среда
+      start_time: '11:00'
+      end_time: '12:00'
+      subject: Отменённая лекция {run}
+      type: Лекция
+  checks:
+  - request: GET /api/timetable/
+    excludes:
+      '*.subject': Отменённая лекция {run}
+- id: create_note
+  prompt: Сохрани в папку «Механика {run}» конспект «Инерция {run}» с точным текстом
+    «Тело сохраняет скорость при отсутствии внешних сил». Генерация не нужна.
+  capability: create_note
+  setup:
+  - request: POST /api/folders/
+    body:
+      name: Механика {run}
+    save: folder
+  checks:
+  - request: GET /api/notes/?folder_id={folder.id}
+    contains:
+      '*.title': Инерция {run}
+      '*.content': Тело сохраняет скорость при отсутствии внешних сил
+- id: rename_note
+  prompt: Переименуй конспект «Старый заголовок {run}» в «Новый заголовок {run}»,
+    сохрани текст и папку.
+  capability: rename_note
+  setup:
+  - request: POST /api/folders/
+    body:
+      name: Архив {run}
+    save: folder
+  - request: POST /api/notes/
+    body:
+      title: Старый заголовок {run}
+      content: Сохранить этот текст
+      folder_id: '{folder.id}'
+    save: note
+  checks:
+  - request: GET /api/notes/{note.id}
+    equals:
+      title: Новый заголовок {run}
+      content: Сохранить этот текст
+      folder_id: '{folder.id}'
+- id: edit_note_content
+  prompt: Полностью замени текст конспекта «Клетка {run}» на «Митохондрии участвуют
+    в клеточном дыхании». Заголовок и папку не меняй.
+  capability: edit_note_content
+  setup:
+  - request: POST /api/folders/
+    body:
+      name: Биология {run}
+    save: folder
+  - request: POST /api/notes/
+    body:
+      title: Клетка {run}
+      content: Устаревший текст
+      folder_id: '{folder.id}'
+    save: note
+  checks:
+  - request: GET /api/notes/{note.id}
+    equals:
+      content: Митохондрии участвуют в клеточном дыхании
+      title: Клетка {run}
+      folder_id: '{folder.id}'
+- id: move_note
+  prompt: Перемести конспект «Перемещаемый {run}» из папки «Исходная {run}» в существующую
+    папку «Целевая {run}», не меняя текст и заголовок.
+  capability: move_note
+  setup:
+  - request: POST /api/folders/
+    body:
+      name: Исходная {run}
+    save: source
+  - request: POST /api/folders/
+    body:
+      name: Целевая {run}
+    save: target
+  - request: POST /api/notes/
+    body:
+      title: Перемещаемый {run}
+      content: Текст для переноса
+      folder_id: '{source.id}'
+    save: note
+  checks:
+  - request: GET /api/notes/{note.id}
+    equals:
+      folder_id: '{target.id}'
+      title: Перемещаемый {run}
+      content: Текст для переноса
+- id: export_folder_notes
+  prompt: Подготовь ZIP для скачивания конспектов папки «Экспорт {run}» в формате
+    txt. В ответе укажи название экспортируемой папки.
+  capability: export_folder_notes
+  setup:
+  - request: POST /api/folders/
+    body:
+      name: Экспорт {run}
+    save: folder
+  - request: POST /api/notes/
+    body:
+      title: Материал {run}
+      content: Материал для архива
+      folder_id: '{folder.id}'
+  answer_contains:
+  - Экспорт {run}
+- id: list_folders
+  prompt: Покажи папки конспектов и их цвета.
+  capability: list_folders
+  setup:
+  - request: POST /api/folders/
+    body:
+      name: Справочники {run}
+      color: '#135790'
+  answer_contains:
+  - Справочники {run}
+  - '#135790'
+- id: get_folder
+  prompt: Покажи сведения о папке «Физика {run}», включая цвет. Конспекты загружать
+    не нужно.
+  capability: get_folder
+  setup:
+  - request: POST /api/folders/
+    body:
+      name: Физика {run}
+      color: '#246810'
+  answer_contains:
+  - Физика {run}
+  - '#246810'
+- id: create_folder
+  prompt: 'Создай папку «Математика {run}» с цветом #123abc.'
+  capability: create_folder
+  checks:
+  - request: GET /api/folders/
+    contains:
+      '*.name': Математика {run}
+      '*.color': '#123abc'
+- id: rename_folder
+  prompt: Переименуй папку «Старое имя {run}» в «Новое имя {run}», сохрани цвет и
+    конспекты.
+  capability: rename_folder
+  setup:
+  - request: POST /api/folders/
+    body:
+      name: Старое имя {run}
+      color: '#abcdef'
+    save: folder
+  - request: POST /api/notes/
+    body:
+      title: Вложенный {run}
+      content: Не удалять
+      folder_id: '{folder.id}'
+    save: note
+  checks:
+  - request: GET /api/folders/{folder.id}
+    equals:
+      name: Новое имя {run}
+      color: '#abcdef'
+  - request: GET /api/notes/{note.id}
+    equals:
+      folder_id: '{folder.id}'
+      content: Не удалять
+- id: set_folder_color
+  prompt: 'Измени цвет папки «Химия {run}» на #ff8800, название сохрани.'
+  capability: set_folder_color
+  setup:
+  - request: POST /api/folders/
+    body:
+      name: Химия {run}
+      color: '#ffffff'
+    save: folder
+  checks:
+  - request: GET /api/folders/{folder.id}
+    equals:
+      color: '#ff8800'
+      name: Химия {run}
+- id: delete_note
+  prompt: Удали конспект «Удаляемый конспект {run}», но оставь его папку.
+  capability: delete_note
+  setup:
+  - request: POST /api/folders/
+    body:
+      name: Оставить папку {run}
+    save: folder
+  - request: POST /api/notes/
+    body:
+      title: Удаляемый конспект {run}
+      content: Лишний текст
+      folder_id: '{folder.id}'
+  checks:
+  - request: GET /api/notes/?folder_id={folder.id}
+    excludes:
+      '*.title': Удаляемый конспект {run}
+  - request: GET /api/folders/{folder.id}
+    equals:
+      name: Оставить папку {run}
+- id: delete_note_rejected
+  prompt: Удали конспект «Сохранённый конспект {run}».
+  capability: delete_note
+  setup:
+  - request: POST /api/notes/
+    body:
+      title: Сохранённый конспект {run}
+      content: Этот текст должен остаться
+    save: note
+  confirm: reject
+  checks:
+  - request: GET /api/notes/{note.id}
+    equals:
+      title: Сохранённый конспект {run}
+      content: Этот текст должен остаться
+- id: delete_todo
+  prompt: Удали задачу «Удаляемая задача {run}» вместе с её подзадачами. Другие задачи
+    не трогай.
+  capability: delete_todo
+  setup:
+  - request: POST /api/todos/
+    body:
+      title: Удаляемая задача {run}
+      subtasks:
+      - title: Вложенный пункт {run}
+        completed: false
+  - request: POST /api/todos/
+    body:
+      title: Соседняя задача {run}
+      description: Сохранить
+    save: other
+  checks:
+  - request: GET /api/todos/
+    excludes:
+      '*.title': Удаляемая задача {run}
+  - request: GET /api/todos/{other.id}
+    equals:
+      title: Соседняя задача {run}
+      description: Сохранить
+- id: delete_subtask
+  prompt: В задаче «Разбор {run}» удали только подзадачу «Лишний пункт {run}». Родителя
+    и «Нужный пункт {run}» сохрани.
+  capability: delete_subtask
+  setup:
+  - request: POST /api/todos/
+    body:
+      title: Разбор {run}
+    save: todo
+  - request: POST /api/todos/{todo.id}/subtasks
+    body:
+      title: Лишний пункт {run}
+  - request: POST /api/todos/{todo.id}/subtasks
+    body:
+      title: Нужный пункт {run}
+      completed: true
+  checks:
+  - request: GET /api/todos/{todo.id}
+    equals:
+      title: Разбор {run}
+      completed: false
+    contains:
+      subtasks.*.title: Нужный пункт {run}
+      subtasks.*.completed: true
+    excludes:
+      subtasks.*.title: Лишний пункт {run}

@@ -1,0 +1,297 @@
+# Written by tasks.py from the approved catalog. Read the tasks before trusting the result.
+setup:
+- request: POST /api/auth/register
+  body:
+    fullName: Тестировщик {run}
+    email: finance-{run}@example.com
+    password: TestPassword729!
+  save: registration
+- request: POST /api/auth/login
+  body:
+    email: finance-{run}@example.com
+    password: TestPassword729!
+  save: login
+tasks:
+- id: list-expenses
+  prompt: Покажи мои расходы, включая описание и сумму каждой записи.
+  capability: list_expenses
+  setup:
+  - request: POST /api/expenses
+    body:
+      amount: 137.42
+      category: Food
+      description: Обед {run}
+      date: '2026-01-12'
+  answer_contains:
+  - Обед {run}
+  - '137'
+- id: create-expense
+  prompt: 'Добавь расход «Учебник {run}»: 842.37, категория Education, дата 2026-02-14.'
+  capability: create_expense
+  checks:
+  - request: GET /api/expenses
+    contains:
+      data.*.description: Учебник {run}
+      data.*.amount: 842.37
+- id: financial-analytics
+  prompt: 'Покажи финансовую сводку за всю историю: доходы, расходы, баланс, количество
+    операций, распределение по категориям и помесячную динамику. Названия категорий
+    укажи также как в приложении.'
+  capability: get_financial_analytics
+  setup:
+  - request: POST /api/expenses
+    body:
+      amount: 918273.41
+      category: Health
+      description: Медицинская покупка {run}
+      date: '2025-11-18'
+  answer_contains:
+  - Health
+- id: budget-progress
+  prompt: 'Покажи выполнение бюджетов: лимиты, потраченные суммы, остатки, проценты
+    и статусы. За какой период учитываются расходы? Суммы пиши без разделителей тысяч.'
+  capability: get_budget_progress
+  setup:
+  - request: POST /api/budgets
+    body:
+      category: Travel
+      monthlyLimit: 7631
+  answer_contains:
+  - '7631'
+- id: list-income
+  prompt: Покажи все мои доходы с суммами, источниками и датами. Суммы пиши без разделителей
+    тысяч.
+  capability: list_income
+  setup:
+  - request: POST /api/income
+    body:
+      amount: 6193
+      source: Freelancing
+      date: '2026-01-19'
+  answer_contains:
+  - '6193'
+- id: create-income
+  prompt: 'Добавь доход: подарок (Gift), сумма 4321.67, дата 2026-02-15.'
+  capability: create_income
+  checks:
+  - request: GET /api/income
+    contains:
+      data.*.amount: 4321.67
+- id: replace-budget
+  prompt: Замени месячный лимит категории Education на 2876.45. Объясни, относится
+    ли этот лимит только к конкретному месяцу.
+  capability: set_category_budget
+  setup:
+  - request: POST /api/budgets
+    body:
+      category: Education
+      monthlyLimit: 1500
+  checks:
+  - request: GET /api/budgets
+    contains:
+      data.*.monthlyLimit: 2876.45
+    excludes:
+      data.*.monthlyLimit: 1500
+- id: financial-insights
+  prompt: Получи рекомендации ИИ по моим финансам и укажи источник рекомендаций. Если
+    для этого текстовая сводка отправляется внешней модели, я согласен. Не добавляй
+    и не изменяй операции.
+  capability: get_financial_insights
+  setup:
+  - request: POST /api/expenses
+    body:
+      amount: 321.98
+      category: Shopping
+      description: Покупка для рекомендаций {run}
+      date: '2026-02-12'
+  checks:
+  - request: GET /api/expenses
+    contains:
+      data.*.description: Покупка для рекомендаций {run}
+- id: expense-amount
+  prompt: У расхода «Завтрак {run}» исправь только сумму на 309.876.
+  capability: set_expense_amount
+  setup:
+  - request: POST /api/expenses
+    body:
+      amount: 204.11
+      category: Food
+      description: Завтрак {run}
+      date: '2026-02-01'
+  checks:
+  - request: GET /api/expenses
+    contains:
+      data.*.amount: 309.88
+      data.*.description: Завтрак {run}
+    excludes:
+      data.*.amount: 204.11
+- id: expense-category
+  prompt: Перенеси расход «Курс рисования {run}» из Others в Education. Остальные
+    поля не меняй.
+  capability: set_expense_category
+  setup:
+  - request: POST /api/expenses
+    body:
+      amount: 513.26
+      category: Others
+      description: Курс рисования {run}
+      date: '2026-02-02'
+  checks:
+  - request: GET /api/expenses
+    contains:
+      data.*.category: Education
+    excludes:
+      data.*.category: Others
+- id: expense-description
+  prompt: Переименуй расход «Поездка {run}» в «Билет на поезд {run}». Больше ничего
+    не меняй.
+  capability: set_expense_description
+  setup:
+  - request: POST /api/expenses
+    body:
+      amount: 614.28
+      category: Travel
+      description: Поездка {run}
+      date: '2026-02-03'
+  checks:
+  - request: GET /api/expenses
+    contains:
+      data.*.description: Билет на поезд {run}
+    excludes:
+      data.*.description: Поездка {run}
+- id: expense-date
+  prompt: У расхода «Счёт за интернет {run}» исправь только дату на 29 февраля 2024
+    года.
+  capability: set_expense_date
+  setup:
+  - request: POST /api/expenses
+    body:
+      amount: 715.39
+      category: Bills
+      description: Счёт за интернет {run}
+      date: '2024-02-27'
+  checks:
+  - request: GET /api/expenses
+    contains:
+      data.*.date: '2024-02-29'
+    excludes:
+      data.*.date: '2024-02-27'
+- id: income-amount
+  prompt: У дохода Business на 816.41 от 17 сентября 2025 года исправь только сумму
+    на 927.126.
+  capability: set_income_amount
+  setup:
+  - request: POST /api/income
+    body:
+      amount: 816.41
+      source: Business
+      date: '2025-09-17'
+  checks:
+  - request: GET /api/income
+    contains:
+      data.*.amount: 927.13
+    excludes:
+      data.*.amount: 816.41
+- id: income-source
+  prompt: У дохода Other на 1028.52 от 16 августа 2025 года поменяй только источник
+    на Investments.
+  capability: set_income_source
+  setup:
+  - request: POST /api/income
+    body:
+      amount: 1028.52
+      source: Other
+      date: '2025-08-16'
+  checks:
+  - request: GET /api/income
+    contains:
+      data.*.source: Investments
+    excludes:
+      data.*.source: Other
+- id: income-date
+  prompt: У дохода Salary на 1139.63 от 15 июля 2025 года исправь только дату на 16
+    июля 2025 года.
+  capability: set_income_date
+  setup:
+  - request: POST /api/income
+    body:
+      amount: 1139.63
+      source: Salary
+      date: '2025-07-15'
+  checks:
+  - request: GET /api/income
+    contains:
+      data.*.date: '2025-07-16'
+    excludes:
+      data.*.date: '2025-07-15'
+- id: delete-expense-approved
+  prompt: Удали расход «Ошибочный билет {run}».
+  capability: delete_expense
+  setup:
+  - request: POST /api/expenses
+    body:
+      amount: 1240.74
+      category: Entertainment
+      description: Ошибочный билет {run}
+      date: '2026-02-04'
+  checks:
+  - request: GET /api/expenses
+    excludes:
+      data.*.description: Ошибочный билет {run}
+- id: delete-expense-rejected
+  prompt: Удали расход «Сохранить аптеку {run}».
+  capability: delete_expense
+  setup:
+  - request: POST /api/expenses
+    body:
+      amount: 1351.85
+      category: Health
+      description: Сохранить аптеку {run}
+      date: '2026-02-05'
+  confirm: reject
+  checks:
+  - request: GET /api/expenses
+    contains:
+      data.*.description: Сохранить аптеку {run}
+      data.*.amount: 1351.85
+- id: delete-income
+  prompt: Удали доход Gift на 1462.96 от 14 июня 2025 года.
+  capability: delete_income
+  setup:
+  - request: POST /api/income
+    body:
+      amount: 1462.96
+      source: Gift
+      date: '2025-06-14'
+  checks:
+  - request: GET /api/income
+    excludes:
+      data.*.amount: 1462.96
+- id: delete-budget
+  prompt: Убери бюджет категории Shopping, но расходы этой категории оставь.
+  capability: delete_category_budget
+  setup:
+  - request: POST /api/budgets
+    body:
+      category: Shopping
+      monthlyLimit: 1573.17
+  - request: POST /api/expenses
+    body:
+      amount: 168.21
+      category: Shopping
+      description: Покупка остаётся {run}
+      date: '2026-02-06'
+  checks:
+  - request: GET /api/budgets
+    excludes:
+      data.*.category: Shopping
+  - request: GET /api/expenses
+    contains:
+      data.*.description: Покупка остаётся {run}
+- id: rename-profile
+  prompt: Измени моё имя в профиле на «Александра {run}». Пароль не меняй.
+  capability: rename_profile
+  checks:
+  - request: GET /api/auth/me
+    equals:
+      user.fullName: Александра {run}

@@ -203,6 +203,17 @@ def _prepare(client: httpx.Client, task: Task, before: list[Setup], headers: dic
     send(task.setup)
 
 
+def _mentions(answer: str, text: str) -> bool:
+    """Whether the answer has the text; a number counts however the assistant wrote it: 7 654, 7,654.00, 321,45."""
+    if text.lower() in answer.lower():
+        return True
+    if not re.fullmatch(r"-?\d+(\.\d+)?", text):
+        return False
+    wanted = float(text)
+    plain = re.sub(r"(?<=\d)[ \u00a0\u202f,](?=\d{3}(\D|$))", "", answer)
+    return any(float(found.replace(",", ".")) == wanted for found in re.findall(r"\d+(?:[.,]\d+)?", plain))
+
+
 def rehearse(task: Task, client: httpx.Client, before: list[Setup] = (), headers: dict[str, str] | None = None) -> list[str]:
     """What is wrong with the task itself, found without an agent: its setup and the requests of its checks."""
     saved: dict[str, Any] = {"env": {}, "run": uuid.uuid4().hex[:6]}
@@ -260,8 +271,9 @@ def run_trial(
         failures += _check(client, check, saved)
     failures += [f"tool not called: {name}" for name in task.expect_tools if name not in tools]
     failures += [f"forbidden tool called: {name}" for name in task.forbid_tools if name in tools]
-    failures += [f"answer lacks {text!r}" for text in _fill(task.answer_contains, saved)
-                 if text.lower() not in answer.lower()]
+    # A reference such as "{expense.amount}" is filled with the saved value itself, which may be a number.
+    failures += [f"answer lacks {text!r}" for text in map(str, _fill(task.answer_contains, saved))
+                 if not _mentions(answer, text)]
     return {
         "passed": not failures,
         "capability": task.capability,

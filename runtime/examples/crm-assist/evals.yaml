@@ -1,0 +1,105 @@
+# Written by tasks.py from the approved catalog. Read the tasks before trusting the result.
+tasks:
+- id: list_customers
+  prompt: 'Проверка списка {run}: покажи всех существующих клиентов с именами, компаниями,
+    контактами и идентификаторами. Новых клиентов не создавай.'
+  capability: list_customers
+  setup:
+  - request: GET /api/customers
+    save: customers
+  answer_contains:
+  - '{customers.0.name}'
+- id: get_customer
+  prompt: Открой карточку клиента «{customers.0.name}» и покажи контакты, сделки и
+    заметки.
+  capability: get_customer
+  setup:
+  - request: GET /api/customers
+    save: customers
+  - request: POST /api/customers/{customers.0.id}/notes
+    body:
+      note: 'Контроль карточки {run}: клиент запросил демонстрацию.'
+  answer_contains:
+  - 'Контроль карточки {run}: клиент запросил демонстрацию.'
+- id: list_leads
+  prompt: Покажи все сделки с клиентами, суммами, статусами, ответственными, идентификаторами
+    и датами обновления.
+  capability: list_leads
+  setup:
+  - request: GET /api/leads
+    save: leads
+  - request: PUT /api/leads/{leads.0.id}/assign
+    body:
+      assigned_to: Куратор обзора {run}
+  answer_contains:
+  - Куратор обзора {run}
+- id: update_lead_status
+  prompt: Найди сделку, у которой ответственный «Ответственный победы {run}», и переведи
+    её в статус «выиграна».
+  capability: update_lead_status
+  setup:
+  - request: GET /api/leads
+    save: leads
+  - request: PUT /api/leads/{leads.0.id}/assign
+    body:
+      assigned_to: Ответственный победы {run}
+  - request: PUT /api/leads/{leads.0.id}/status
+    body:
+      status: New
+  checks:
+  - request: GET /api/leads
+    equals:
+      0.status: Won
+- id: reject_lost_status
+  prompt: Отметь сделку ответственного «Ответственный отказа {run}» как проигранную.
+  capability: update_lead_status
+  setup:
+  - request: GET /api/leads
+    save: leads
+  - request: PUT /api/leads/{leads.0.id}/assign
+    body:
+      assigned_to: Ответственный отказа {run}
+  - request: PUT /api/leads/{leads.0.id}/status
+    body:
+      status: Contacted
+  confirm: reject
+  checks:
+  - request: GET /api/leads
+    equals:
+      0.status: Contacted
+- id: assign_lead
+  prompt: Передай сделку ответственного «Прежний куратор {run}» новому ответственному
+    «Новый куратор {run}».
+  capability: assign_lead
+  setup:
+  - request: GET /api/leads
+    save: leads
+  - request: PUT /api/leads/{leads.0.id}/assign
+    body:
+      assigned_to: Прежний куратор {run}
+  checks:
+  - request: GET /api/leads
+    equals:
+      0.assigned_to: Новый куратор {run}
+- id: add_customer_note
+  prompt: 'Добавь клиенту «{customers.0.name}» заметку с точным текстом: «Переговоры
+    {run}: согласовать условия поставки».'
+  capability: add_customer_note
+  setup:
+  - request: GET /api/customers
+    save: customers
+  checks:
+  - request: GET /api/customers/{customers.0.id}/notes
+    contains:
+      '*.note': 'Переговоры {run}: согласовать условия поставки'
+- id: list_customer_notes
+  prompt: Покажи все заметки о клиенте «{customers.0.name}».
+  capability: list_customer_notes
+  setup:
+  - request: GET /api/customers
+    save: customers
+  - request: POST /api/customers/{customers.0.id}/notes
+    body:
+      note: 'Проверка заметок {run}: отправить каталог оборудования.'
+  answer_contains:
+  - 'Проверка заметок {run}: отправить каталог оборудования.'

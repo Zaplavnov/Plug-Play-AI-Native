@@ -36,6 +36,7 @@ def check(*items, client=None):
     ([LIST, {**ADD, "checks": [{"request": "GET /tasks"}]}], "not a request of the application"),
     ([LIST, {**ADD, "capability": "remove_todo"}], "capability must be one of"),
     ([{**LIST, "answer_contains": []}, ADD], "needs answer_contains"),
+    ([{**LIST, "answer_contains": ["2031-04-12"]}, ADD], "writes dates"),
     ([LIST, {**ADD, "checks": [{"request": "GET /todos", "contains": {"*": {"title": "Хлеб {run}"}}}]}], "not whole records"),
 ])
 def test_a_suite_that_cannot_judge_the_assistant_is_rejected(items, message):

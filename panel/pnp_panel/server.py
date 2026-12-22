@@ -6,7 +6,9 @@
 import argparse
 import importlib.util
 import os
+import socket
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import yaml
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
@@ -30,6 +32,12 @@ class Decisions(BaseModel):
     capabilities: dict[str, dict]
 
 
+def listens(port: int) -> bool:
+    with socket.socket() as probe:
+        probe.settimeout(0.3)
+        return probe.connect_ex(("127.0.0.1", port)) == 0
+
+
 def overview(project: Project) -> dict:
     """What the page needs to draw a project: stage statuses and a short summary of every finished stage."""
     state = project.state
@@ -50,6 +58,8 @@ def overview(project: Project) -> dict:
     if project.file("demo/launch.json").exists():
         launch = project.read_json("demo/launch.json")
         summary["launch"] = {key: launch[key] for key in ("url", "attempts", "notes", "repairs")}
+        # The demo may have stopped since: Docker restarted, or the application ran out of memory.
+        summary["launch"]["alive"] = listens(urlsplit(launch["url"]).port)
     if project.file("eval-report.json").exists():
         evaluation = project.read_json("eval-report.json")
         summary["evaluate"] = {

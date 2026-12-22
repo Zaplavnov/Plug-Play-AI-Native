@@ -1,0 +1,478 @@
+# Written by tasks.py from the approved catalog. Read the tasks before trusting the result.
+setup:
+- request: POST /api/auth/signup
+  body:
+    name: Ученик {run}
+    email: study-{run}@example.com
+    password: StudyDesk-7391!
+- request: POST /api/auth/login
+  body:
+    email: study-{run}@example.com
+    password: StudyDesk-7391!
+  save: login
+headers:
+  Authorization: Bearer {login.access_token}
+tasks:
+- id: find_filtered_tasks
+  prompt: Покажи задачи предмета «Алгебра поиск {run}», в названии которых есть «Уравнения»,
+    с высоким приоритетом и статусом «в работе». Покажи описание и срок.
+  capability: find_tasks
+  setup:
+  - request: POST /api/subjects/
+    body:
+      name: Алгебра поиск {run}
+    save: subject
+  - request: POST /api/tasks/
+    body:
+      title: Уравнения поиск {run}
+      description: Решить семь квадратных уравнений
+      subject_id: '{subject.id}'
+      priority: high
+      status: in_progress
+      due_date: '2031-04-12'
+  - request: POST /api/tasks/
+    body:
+      title: Уравнения отвлекающие {run}
+      subject_id: '{subject.id}'
+      priority: low
+      status: pending
+  answer_contains:
+  - Уравнения поиск {run}
+  - Решить семь квадратных уравнений
+  - '2031-04-12'
+- id: dashboard
+  prompt: 'Покажи панель прогресса: ожидающие, выполняемые, завершённые и просроченные.
+    У меня есть ожидающая задача «Просроченное ожидание {run}» со сроком 2001-01-01:
+    объясни, в какие категории она попадает и можно ли складывать все четыре счётчика.'
+  capability: show_dashboard
+  setup:
+  - request: POST /api/tasks/
+    body:
+      title: Просроченное ожидание {run}
+      status: pending
+      due_date: '2001-01-01'
+  answer_contains:
+  - ожида
+  - просроч
+  - нельзя
+- id: overdue
+  prompt: Покажи мои просроченные задачи с описаниями и сроками.
+  capability: show_overdue_tasks
+  setup:
+  - request: POST /api/tasks/
+    body:
+      title: Старый доклад {run}
+      description: Доклад о вулканах
+      due_date: '2000-02-10'
+      status: in_progress
+  answer_contains:
+  - Старый доклад {run}
+  - Доклад о вулканах
+  - '2000-02-10'
+- id: create_task
+  prompt: 'Создай задачу «Повторить геометрию {run}»: описание «Разобрать подобие
+    треугольников», срок 2031-05-20, высокий приоритет, без предмета.'
+  capability: create_task
+  checks:
+  - request: GET /api/tasks/?q=Повторить%20геометрию%20{run}
+    contains:
+      '*.title': Повторить геометрию {run}
+      '*.description': Разобрать подобие треугольников
+      '*.due_date': '2031-05-20'
+      '*.priority': high
+      '*.status': pending
+- id: complete_task
+  prompt: Отметь задачу «Завершить реферат {run}» выполненной.
+  capability: complete_task
+  setup:
+  - request: POST /api/tasks/
+    body:
+      title: Завершить реферат {run}
+      status: in_progress
+    save: task
+  checks:
+  - request: GET /api/tasks/?q=Завершить%20реферат%20{run}
+    contains:
+      '*.status': completed
+- id: set_status
+  prompt: Верни задачу «Вернуть эссе {run}» в работу. Остальные поля не меняй.
+  capability: set_task_status
+  setup:
+  - request: POST /api/tasks/
+    body:
+      title: Вернуть эссе {run}
+      status: completed
+      description: Сохранить описание
+  checks:
+  - request: GET /api/tasks/?q=Вернуть%20эссе%20{run}
+    contains:
+      '*.status': in_progress
+      '*.description': Сохранить описание
+- id: set_due_date
+  prompt: Перенеси срок задачи «Перенести экзамен {run}» на 2032-06-15, не меняя других
+    полей.
+  capability: set_task_due_date
+  setup:
+  - request: POST /api/tasks/
+    body:
+      title: Перенести экзамен {run}
+      due_date: '2030-01-01'
+      priority: high
+  checks:
+  - request: GET /api/tasks/?q=Перенести%20экзамен%20{run}
+    contains:
+      '*.due_date': '2032-06-15'
+      '*.priority': high
+- id: set_priority
+  prompt: Поставь высокий приоритет задаче «Приоритет чтения {run}», ничего другого
+    не меняй.
+  capability: set_task_priority
+  setup:
+  - request: POST /api/tasks/
+    body:
+      title: Приоритет чтения {run}
+      priority: low
+      status: in_progress
+  checks:
+  - request: GET /api/tasks/?q=Приоритет%20чтения%20{run}
+    contains:
+      '*.priority': high
+      '*.status': in_progress
+- id: rename_task
+  prompt: Переименуй задачу «Старое название {run}» в «Изучить клетки {run}». Описание
+    оставь прежним.
+  capability: rename_task
+  setup:
+  - request: POST /api/tasks/
+    body:
+      title: Старое название {run}
+      description: Прочитать главу о клетках
+  checks:
+  - request: GET /api/tasks/
+    contains:
+      '*.title': Изучить клетки {run}
+    excludes:
+      '*.title': Старое название {run}
+  - request: GET /api/tasks/?q=Изучить%20клетки%20{run}
+    contains:
+      '*.description': Прочитать главу о клетках
+- id: set_description
+  prompt: 'Сохрани для задачи «Описание практики {run}» точное описание: «Решить упражнения
+    12 и 13, затем проверить ответы». Остальное не меняй.'
+  capability: set_task_description
+  setup:
+  - request: POST /api/tasks/
+    body:
+      title: Описание практики {run}
+      description: Старый текст
+      priority: low
+  checks:
+  - request: GET /api/tasks/?q=Описание%20практики%20{run}
+    contains:
+      '*.description': Решить упражнения 12 и 13, затем проверить ответы
+      '*.priority': low
+- id: move_task
+  prompt: Перенеси задачу «Перенос проекта {run}» в предмет «Новый предмет {run}».
+    Связанную заметку «Материалы переноса {run}» не меняй.
+  capability: move_task
+  setup:
+  - request: POST /api/subjects/
+    body:
+      name: Исходный предмет {run}
+    save: oldsubject
+  - request: POST /api/subjects/
+    body:
+      name: Новый предмет {run}
+    save: newsubject
+  - request: POST /api/tasks/
+    body:
+      title: Перенос проекта {run}
+      subject_id: '{oldsubject.id}'
+    save: task
+  - request: POST /api/notes/
+    body:
+      title: Материалы переноса {run}
+      content: Исходные материалы проекта
+      subject_id: '{oldsubject.id}'
+      task_id: '{task.id}'
+  checks:
+  - request: GET /api/tasks/?subject_id={newsubject.id}
+    contains:
+      '*.title': Перенос проекта {run}
+  - request: GET /api/tasks/?subject_id={oldsubject.id}
+    excludes:
+      '*.title': Перенос проекта {run}
+  - request: GET /api/notes/?subject_id={oldsubject.id}&task_id={task.id}
+    contains:
+      '*.title': Материалы переноса {run}
+- id: list_subjects
+  prompt: Покажи мои предметы с описаниями и цветами.
+  capability: list_subjects
+  setup:
+  - request: POST /api/subjects/
+    body:
+      name: Астрономия обзор {run}
+      description: Наблюдения планет
+      color: '#123abc'
+  answer_contains:
+  - Астрономия обзор {run}
+  - Наблюдения планет
+  - '#123abc'
+- id: create_subject
+  prompt: 'Создай предмет «Экология {run}» с описанием «Экосистемы и биосфера» и цветом
+    #228833. Задачи и заметки создавать не нужно.'
+  capability: create_subject
+  checks:
+  - request: GET /api/subjects/
+    contains:
+      '*.name': Экология {run}
+      '*.description': Экосистемы и биосфера
+      '*.color': '#228833'
+- id: list_notes
+  prompt: Покажи заметки одновременно по предмету «История заметки {run}» и задаче
+    «Повторить даты {run}», включая содержимое.
+  capability: list_notes
+  setup:
+  - request: POST /api/subjects/
+    body:
+      name: История заметки {run}
+    save: subject
+  - request: POST /api/tasks/
+    body:
+      title: Повторить даты {run}
+      subject_id: '{subject.id}'
+    save: task
+  - request: POST /api/notes/
+    body:
+      title: Хронология {run}
+      content: Основание Санкт-Петербурга — 1703 год.
+      subject_id: '{subject.id}'
+      task_id: '{task.id}'
+  answer_contains:
+  - Хронология {run}
+  - '1703'
+- id: create_note
+  prompt: Создай заметку «Герои рассказа {run}» с текстом «Сравнить поступки главных
+    героев», привяжи её к предмету «Литература заметка {run}» и задаче «Прочитать
+    рассказ {run}».
+  capability: create_note
+  setup:
+  - request: POST /api/subjects/
+    body:
+      name: Литература заметка {run}
+    save: subject
+  - request: POST /api/tasks/
+    body:
+      title: Прочитать рассказ {run}
+      subject_id: '{subject.id}'
+    save: task
+  checks:
+  - request: GET /api/notes/?subject_id={subject.id}&task_id={task.id}
+    contains:
+      '*.title': Герои рассказа {run}
+      '*.content': Сравнить поступки главных героев
+- id: generate_subtasks
+  prompt: Предложи шаги с приоритетами для задачи «Подготовить гербарий {run}», используй
+    её описание. В ответе укажи название исходной задачи. Ничего не сохраняй.
+  capability: generate_subtasks
+  setup:
+  - request: POST /api/tasks/
+    body:
+      title: Подготовить гербарий {run}
+      description: Собрать и описать пять местных растений.
+  checks:
+  - request: GET /api/tasks/?q=Подготовить%20гербарий%20{run}
+    contains:
+      '*.description': Собрать и описать пять местных растений.
+  answer_contains:
+  - Подготовить гербарий {run}
+- id: generate_study_plan
+  prompt: Составь план на 3 дня по теме из описания предмета «Ботаника план {run}».
+    Назови исходную тему и покажи направления и задания каждого дня. Ничего не сохраняй.
+  capability: generate_study_plan
+  setup:
+  - request: POST /api/subjects/
+    body:
+      name: Ботаника план {run}
+      description: Строение цветковых растений
+  answer_contains:
+  - Строение цветковых растений
+- id: summarize_notes
+  prompt: Сократи содержимое заметки «Конспект фотосинтеза {run}» в пункты. Укажи
+    название исходной заметки. Саму заметку не изменяй.
+  capability: summarize_notes
+  setup:
+  - request: POST /api/notes/
+    body:
+      title: Конспект фотосинтеза {run}
+      content: Фотосинтез происходит в хлоропластах. Световая энергия используется
+        для образования органических веществ.
+  checks:
+  - request: GET /api/notes/
+    contains:
+      '*.content': Фотосинтез происходит в хлоропластах. Световая энергия используется
+        для образования органических веществ.
+  answer_contains:
+  - Конспект фотосинтеза {run}
+- id: generate_quiz
+  prompt: Создай тест из двух вопросов по содержимому заметки «Материал о Луне {run}».
+    Укажи название источника, покажи доступные варианты и ответы. Ничего не сохраняй.
+  capability: generate_quiz
+  setup:
+  - request: POST /api/notes/
+    body:
+      title: Материал о Луне {run}
+      content: Луна является естественным спутником Земли. На Луне практически отсутствует
+        атмосфера.
+  answer_contains:
+  - Материал о Луне {run}
+- id: improve_description
+  prompt: Предложи улучшенное описание для задачи «Улучшение текста {run}», используя
+    её текущее описание. Укажи название задачи, но не сохраняй предложение.
+  capability: improve_description
+  setup:
+  - request: POST /api/tasks/
+    body:
+      title: Улучшение текста {run}
+      description: прочитать параграф потом сделать упражнения
+  checks:
+  - request: GET /api/tasks/?q=Улучшение%20текста%20{run}
+    contains:
+      '*.description': прочитать параграф потом сделать упражнения
+  answer_contains:
+  - Улучшение текста {run}
+- id: subject_workspace
+  prompt: 'Покажи рабочее пространство предмета «Физика пространство {run}»: задачи
+    и заметки отдельными разделами.'
+  capability: show_subject_workspace
+  setup:
+  - request: POST /api/subjects/
+    body:
+      name: Физика пространство {run}
+    save: subject
+  - request: POST /api/tasks/
+    body:
+      title: Измерить ускорение {run}
+      subject_id: '{subject.id}'
+  - request: POST /api/notes/
+    body:
+      title: Формулы движения {run}
+      content: Скорость равна пути, делённому на время.
+      subject_id: '{subject.id}'
+  answer_contains:
+  - Измерить ускорение {run}
+  - Формулы движения {run}
+  - Скорость равна пути
+- id: create_task_with_note
+  prompt: В предмете «Химия комплект {run}» создай задачу «Подготовить опыт {run}»
+    со сроком 2031-09-10 и отдельную связанную с ней заметку «Материалы опыта {run}»
+    с текстом «Подготовить воду и мерный цилиндр».
+  capability: create_task_with_note
+  setup:
+  - request: POST /api/subjects/
+    body:
+      name: Химия комплект {run}
+    save: subject
+  checks:
+  - request: GET /api/tasks/?subject_id={subject.id}&q=Подготовить%20опыт%20{run}
+    contains:
+      '*.title': Подготовить опыт {run}
+      '*.due_date': '2031-09-10'
+  - request: GET /api/notes/?subject_id={subject.id}
+    contains:
+      '*.title': Материалы опыта {run}
+      '*.content': Подготовить воду и мерный цилиндр
+    excludes:
+      '*.task_id': null
+- id: delete_task_approved
+  prompt: Удали задачу «Удаляемая задача {run}».
+  capability: delete_task
+  setup:
+  - request: POST /api/subjects/
+    body:
+      name: Сохраняемый предмет {run}
+    save: subject
+  - request: POST /api/tasks/
+    body:
+      title: Удаляемая задача {run}
+      subject_id: '{subject.id}'
+    save: task
+  - request: POST /api/notes/
+    body:
+      title: Удаляемое приложение {run}
+      content: Черновые вычисления
+      task_id: '{task.id}'
+      subject_id: '{subject.id}'
+  checks:
+  - request: GET /api/tasks/
+    excludes:
+      '*.title': Удаляемая задача {run}
+  - request: GET /api/notes/
+    excludes:
+      '*.title': Удаляемое приложение {run}
+  - request: GET /api/subjects/
+    contains:
+      '*.name': Сохраняемый предмет {run}
+- id: delete_task_rejected
+  prompt: Удали задачу «Не удалять задачу {run}».
+  capability: delete_task
+  setup:
+  - request: POST /api/tasks/
+    body:
+      title: Не удалять задачу {run}
+      description: Важная подготовка
+      status: in_progress
+    save: task
+  - request: POST /api/notes/
+    body:
+      title: Не удалять материалы {run}
+      content: Важные материалы
+      task_id: '{task.id}'
+  confirm: reject
+  checks:
+  - request: GET /api/tasks/?q=Не%20удалять%20задачу%20{run}
+    contains:
+      '*.title': Не удалять задачу {run}
+      '*.description': Важная подготовка
+      '*.status': in_progress
+  - request: GET /api/notes/?task_id={task.id}
+    contains:
+      '*.title': Не удалять материалы {run}
+      '*.content': Важные материалы
+- id: delete_note
+  prompt: Удали только заметку «Лишняя заметка {run}». Задачу и предмет сохрани.
+  capability: delete_note
+  setup:
+  - request: POST /api/subjects/
+    body:
+      name: Предмет удаления заметки {run}
+    save: subject
+  - request: POST /api/tasks/
+    body:
+      title: Задача остаётся {run}
+      subject_id: '{subject.id}'
+    save: task
+  - request: POST /api/notes/
+    body:
+      title: Лишняя заметка {run}
+      content: Больше не нужно
+      subject_id: '{subject.id}'
+      task_id: '{task.id}'
+  checks:
+  - request: GET /api/notes/
+    excludes:
+      '*.title': Лишняя заметка {run}
+  - request: GET /api/tasks/?subject_id={subject.id}
+    contains:
+      '*.title': Задача остаётся {run}
+  - request: GET /api/subjects/
+    contains:
+      '*.name': Предмет удаления заметки {run}
+- id: rename_profile
+  prompt: Измени моё имя в профиле на «Александра {run}».
+  capability: rename_profile
+  checks:
+  - request: GET /api/profile/
+    equals:
+      name: Александра {run}
+      email: study-{run}@example.com

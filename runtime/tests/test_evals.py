@@ -5,7 +5,7 @@ import pytest
 from langchain_core.messages import AIMessage
 
 from pnp_runtime.config import Application, Config
-from pnp_runtime.evals import EvalError, Suite, run_suite
+from pnp_runtime.evals import EvalError, Suite, _mentions, run_suite
 from test_agent import ScriptedModel, call
 
 CONFIG = Config(application=Application(name="App", base_url="http://app.test"), package="unused.json")
@@ -191,10 +191,21 @@ def test_a_suite_signs_in_and_sends_the_token_with_every_later_request(package):
     signed = Suite.model_validate({
         "setup": [{"request": "POST /login", "body": {"user": "demo"}, "save": "login"}],
         "headers": {"Authorization": "Bearer {login.token}"},
-        "tasks": [{"id": "read", "prompt": "Что с задачей {task.id}?",
+        "tasks": [{"id": "read", "prompt": "Что с задачей {task.id}?", "answer_contains": ["{task.id}"],
                    "setup": [{"request": "POST /api/tasks", "body": {"title": "Демо"}, "save": "task"}],
                    "checks": [{"request": "GET /api/tasks/{task.id}", "equals": {"title": "Демо"}}]}],
     })
-    report = run_suite(signed, package, CONFIG, ScriptedModel(responses=[AIMessage(content="в работе")]), running_app)
+    report = run_suite(signed, package, CONFIG, ScriptedModel(responses=[AIMessage(content="Задача 7 в работе")]), running_app)
     assert report["summary"]["pass_rate"] == 1
     assert seen[0] == ("/login", None) and all(header == "Bearer t-1" for _, header in seen[1:])
+
+
+@pytest.mark.parametrize("answer, text, found", [
+    ("Бюджет: ₹7,654.00", "7654", True),
+    ("Доход 321,45 ₽ за май", "321.45", True),
+    ("Потрачено 12 500 рублей", "12500", True),
+    ("Потрачено 1250 рублей", "12500", False),
+    ("Срок 12 апреля", "Emma", False),
+])
+def test_a_number_in_the_answer_counts_however_it_is_written(answer, text, found):
+    assert _mentions(answer, text) is found
