@@ -83,7 +83,11 @@ def compile_batch(client, model, catalog, batch, label):
             check_usage(operation, capability)
             declared = {item["name"]: (item["type"], item.get("required", True)) for item in capability.get("inputs", [])}
             actual = {name: (field.type, field.required) for name, field in operation.inputs.items()}
-            if declared and declared != actual:
+            # An input for the user's own identifier may give way to {"kind":"current_user"}.
+            own = sum(getattr(value, "kind", None) == "current_user" for step in operation.steps
+                      for value in [*step.path_params.values(), *(step.query or {}).values(), *(step.body or {}).values()])
+            dropped = set(declared) - set(actual)
+            if declared and (actual.items() - declared.items() or len(dropped) > own):
                 raise ValueError(f"{operation.capability_id}: inputs (type, required) must be exactly {declared}")
         return operations.operations
 

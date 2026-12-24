@@ -83,7 +83,8 @@ endpoints: the user is already signed in to the application and the assistant ac
 If requests are tied to a user, fill current_user: the atomic action (GET, no parameters) that returns
 the signed-in user themself and the path of a stable user id in its JSON response. The runtime calls it
 with the user's own session to tell users apart and to let the assistant learn who it works for, so do
-not propose that action as a capability. Use null when the API has no users.
+not propose that action as a capability. Use null when the API has no users. A capability about the
+user's own record declares no input for the user's identifier: the runtime supplies it.
 `uses` lists atomic action ids in execution order. `behavior` says which input goes where, what is read
 from earlier responses and what the user should be warned about. Put what you could not offer and why
 into coverage_notes. Use Russian for human-readable fields.

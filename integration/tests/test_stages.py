@@ -254,3 +254,18 @@ def test_the_users_own_record_is_addressed_by_current_user_not_by_a_made_up_cons
     with pytest.raises(ValueError, match="current_user"):
         check_usage(compiled({"kind": "constant", "value": "current_user.id"}), binding)
     check_usage(compiled({"kind": "current_user"}), binding)
+
+
+def test_an_input_for_the_users_own_identifier_gives_way_to_current_user(surveyed):
+    """Found on the Real World App: the catalog asked for user_id, the operation took it from current_user, and
+    the check of inputs sent the model in circles."""
+    catalog = propose(Script({"capabilities": [SCENARIO], "coverage_notes": [], "current_user": None}), "m", surveyed)
+    own = operation({})
+    for item in own["operations"][0]["steps"]:
+        item["path_params"] = {"id": {"kind": "current_user"}}
+    assert generate(Script(own), "m", catalog, workers=1).operations[0].input_schema["properties"] == {}
+    with pytest.raises(ValueError, match="must be exactly"):  # without current_user a dropped input is still an error
+        missing = operation({})
+        for item in missing["operations"][0]["steps"]:
+            item["path_params"] = {"id": {"kind": "constant", "value": 7}}
+        generate(Script(*[missing] * 12), "m", catalog, workers=1)
