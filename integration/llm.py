@@ -12,10 +12,25 @@ from discover import TOOLS
 
 
 def strip_fence(text):
+    """The JSON of an answer. A model sometimes wraps it in a fence or writes something before it,
+    another JSON value included; the answer is then the last complete object of the text."""
     text = (text or "").strip()
     if text.startswith("```"):
         text = text.split("\n", 1)[-1].removesuffix("```").strip()
-    return text
+    try:
+        json.loads(text)
+        return text
+    except ValueError:
+        pass
+    decoder, position, last = json.JSONDecoder(), 0, None
+    while (start := text.find("{", position)) != -1:
+        try:
+            _, end = decoder.raw_decode(text, start)
+        except ValueError:
+            position = start + 1
+            continue
+        last, position = text[start:end], end
+    return last if last is not None else text
 
 
 # What the stage spent on the model; printed once at exit for report.py to pick up from the stage log.

@@ -284,3 +284,13 @@ def test_an_input_that_no_request_can_take_is_sent_back(surveyed):
                     {"capabilities": [{**search, "inputs": []}], "coverage_notes": [], "current_user": None})
     assert propose(client, "m", surveyed)["capabilities"][0]["inputs"] == []
     assert "an input exists only to fill a parameter" in client.requests[1][-1]["content"]
+
+
+def test_the_answer_is_found_after_whatever_the_model_wrote_before_it():
+    """Found on the Real World App: a reply began with a copy of a file fragment as JSON, the answer came after it,
+    and the survey of 34 routes was lost on the last allowed request."""
+    from llm import strip_fence
+
+    assert strip_fence('{"text":"enum Status {}"}\n{"actions": [{"id": "a"}]}') == '{"actions": [{"id": "a"}]}'
+    assert strip_fence('Вот ответ:\n```json\n{"a": {"b": 1}}\n```') == '{"a": {"b": 1}}'
+    assert strip_fence('{"a": 1}') == '{"a": 1}' and strip_fence("не JSON") == "не JSON"
