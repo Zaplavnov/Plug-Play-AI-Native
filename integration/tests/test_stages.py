@@ -269,3 +269,18 @@ def test_an_input_for_the_users_own_identifier_gives_way_to_current_user(surveye
         for item in missing["operations"][0]["steps"]:
             item["path_params"] = {"id": {"kind": "constant", "value": 7}}
         generate(Script(*[missing] * 12), "m", catalog, workers=1)
+
+
+def test_an_input_that_no_request_can_take_is_sent_back(surveyed):
+    """Found on a recipe application: "search by title" over GET /recipe without parameters declared two
+    inputs, and the generator could neither send nor drop them."""
+    listing = {**action("list_tasks", "GET", "/api/tasks", "read"), "parameters": []}
+    listing["evidence"][0]["excerpt"] = "app.get('/api/tasks')"
+    surveyed["actions"].append(listing)
+    search = {"id": "search_tasks", "title": "Найти задачи по названию", "kind": "atomic", "uses": ["list_tasks"],
+              "inputs": [{"name": "title_query", "type": "string", "description": "Фрагмент названия.", "required": False}],
+              "behavior": "Читает все задачи и отбирает по названию.", "value": "Поиск.", "uncertainty": []}
+    client = Script({"capabilities": [search], "coverage_notes": [], "current_user": None},
+                    {"capabilities": [{**search, "inputs": []}], "coverage_notes": [], "current_user": None})
+    assert propose(client, "m", surveyed)["capabilities"][0]["inputs"] == []
+    assert "an input exists only to fill a parameter" in client.requests[1][-1]["content"]

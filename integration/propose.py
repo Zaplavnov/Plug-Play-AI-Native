@@ -67,7 +67,8 @@ Propose up to 32 capabilities, the most useful for an end user first:
   domain makes them natural (read current state, then change it; act only if a condition holds).
 Every capability must be general: what varies is an input, never a baked-in constant in its id or title.
 Each capability will be compiled into a fixed sequence of HTTP requests, so respect the generator's limits:
-- inputs are scalars only: integer, string or boolean; no arrays or objects. An input is required or
+- inputs are scalars only: integer, string or boolean; no arrays or objects. An input exists only to
+  fill a parameter of a request; what the assistant can pick from a response itself is not an input. An input is required or
   optional; when the user omits an optional input, the request field it feeds is simply not sent.
   Use optional inputs for filters and for fields that are independent of each other, but keep
   capabilities focused: do not turn "update everything" into one capability with ten optional inputs;
@@ -117,6 +118,11 @@ def to_catalog(survey, proposals, model):
             raise ValueError(f"{proposal.id}: an atomic capability uses exactly one action")
         if len({input.name for input in proposal.inputs}) != len(proposal.inputs):
             raise ValueError(f"{proposal.id}: duplicate input names")
+        # What the assistant filters or picks from a response by itself needs no input.
+        parameters = sum(len(action["parameters"]) for action in used)
+        if proposal.inputs and not parameters:
+            raise ValueError(f"{proposal.id}: the requests take no parameters, so the inputs feed nothing; "
+                             "an input exists only to fill a parameter of a request")
         writes = [action["effect"] == "write" for action in used]
         bindings, evidence = {}, []
         for action in used:
