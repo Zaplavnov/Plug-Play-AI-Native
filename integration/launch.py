@@ -397,7 +397,19 @@ def launch(client, model, snapshot, *, patch, config, widget, workdir, host_port
                 break
             time.sleep(1)
         if busy:
-            raise ValueError(f"приложение рассчитано на порты {sorted(busy)} этой машины, а они заняты: освободите их и повторите")
+            # Another program of this machine holds a port the page calls by its number. The application may
+            # take the address of its API from configuration: that is for the model to find, like any failure.
+            if attempt == attempts:
+                raise ValueError(f"приложение рассчитано на порты {sorted(busy)} этой машины, а они заняты: освободите их и повторите")
+            logs = (f"The browser must reach ports {sorted(busy)} of the developer's machine, and another program "
+                    "already listens there. If the application reads the address or the port of its API from the "
+                    "environment or a configuration value, move it to a free port above 20000 and keep the page "
+                    "pointing at it; otherwise return the plan unchanged.")
+            log(f"Попытка {attempt}: порты {sorted(busy)} заняты другой программой, ищу способ сменить порт.")
+            repairs.append({"attempt": attempt, "stage": "ports", "logs": logs})
+            messages += [{"role": "assistant", "content": plan.model_dump_json()},
+                         {"role": "user", "content": REPAIR.format(stage="ports", logs=logs)}]
+            continue
         ports = plan.published(port, free_port())
         for name, text in render(plan, project=project, host_port=port, model_env=model_env, dependencies=dependencies,
                                  api_host_port=ports[plan.api_port]).items():
