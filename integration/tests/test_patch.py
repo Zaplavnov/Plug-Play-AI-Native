@@ -97,3 +97,19 @@ def test_the_assistant_moves_under_the_path_of_a_scoped_session_cookie():
     assert proxy_prefix('<AssistantWidget endpoint="/ai/agent" />') == "/ai"
     assert proxy_prefix("<AssistantWidget endpoint='/api/pnp-ai/agent' onDataChanged={reload} />") == "/api/pnp-ai"
     assert proxy_prefix('<AssistantWidget endpoint="/elsewhere" />') is None
+
+
+def test_a_file_the_framework_reads_by_convention_can_be_created(repo):
+    """Found on a Create React App frontend: its dev-server proxy lives in src/setupProxy.js, which the app did not have."""
+    proxy = {"path": "web/src/setupProxy.js", "why": "прокси dev-сервера", "content":
+             "const { createProxyMiddleware } = require('http-proxy-middleware');\n"
+             "module.exports = (app) => app.use('/ai', createProxyMiddleware({\n"
+             "  target: process.env.AI_RUNTIME_URL || 'http://127.0.0.1:8717', pathRewrite: { '^/ai': '' } }));"}
+    client = Script({**plan(IMPORT, WIDGET), "files": [{**proxy, "path": "web/vite.config.js"}]},
+                    {**plan(IMPORT, WIDGET), "files": [proxy]})
+    result, changed = plan_patch(client, "m", Snapshot(repo, "HEAD"))
+    assert "exists: change it with an edit" in client.requests[1][-1]["content"]
+    patch = repo.parent / "assistant.patch"
+    patch.write_text(unified(changed), encoding="utf-8")
+    subprocess.run(["git", "-C", str(repo), "apply", str(patch)], check=True)
+    assert "AI_RUNTIME_URL" in (repo / "web" / "src" / "setupProxy.js").read_text(encoding="utf-8")

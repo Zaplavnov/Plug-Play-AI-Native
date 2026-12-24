@@ -175,7 +175,7 @@ def check_plan(snapshot, text):
     return plan
 
 
-def render(plan, *, project, host_port, model_env, api_host_port=None):
+def render(plan, *, project, host_port, model_env, api_host_port=None, dependencies=()):
     """The files that run the plan: {path relative to the workdir: text}."""
     env = {**plan.env, "AI_RUNTIME_URL": f"http://runtime:{RUNTIME_PORT}"}
     modules = inside(plan.frontend) + "/node_modules/pnp-ai-react"
@@ -188,6 +188,9 @@ def render(plan, *, project, host_port, model_env, api_host_port=None):
         *(f"ENV {name}={json.dumps(value)}" for name, value in env.items()),
         "COPY . .",
         *(f"RUN {command}" for command in plan.install),
+        # Packages the assistant patch named, such as a ready proxy middleware; the manifests stay untouched.
+        *(f"RUN cd {inside(directory)} && npm install --no-save --ignore-scripts --no-audit --no-fund {name}"
+          for directory, name in dependencies),
         "COPY --from=pnp pnp-ai-react.tgz /pnp/",
         *(f"RUN {command}" for command in [widget, *plan.build]),
         "COPY --from=pnp start.sh /pnp/",
@@ -362,6 +365,7 @@ def prepare(snapshot, *, patch, config, widget, workdir, api_port):
 
 
 def launch(client, model, snapshot, *, patch, config, widget, workdir, host_port, model_env, attempts=4, log=print,
+           dependencies=(),
            known=None):
     """Plan, start, look at the result and repair until the demo answers. Returns the launch description.
 
@@ -395,7 +399,7 @@ def launch(client, model, snapshot, *, patch, config, widget, workdir, host_port
         if busy:
             raise ValueError(f"приложение рассчитано на порты {sorted(busy)} этой машины, а они заняты: освободите их и повторите")
         ports = plan.published(port, free_port())
-        for name, text in render(plan, project=project, host_port=port, model_env=model_env,
+        for name, text in render(plan, project=project, host_port=port, model_env=model_env, dependencies=dependencies,
                                  api_host_port=ports[plan.api_port]).items():
             (workdir / name).write_text(text, encoding="utf-8")
         prefix = proxy_prefix(patch.read_text(encoding="utf-8")) or "/ai"
@@ -495,11 +499,14 @@ def main():
             model_env["OPENAI_BASE_URL"] = from_container(os.environ["OPENAI_BASE_URL"])
         started = time.monotonic()
         kept = workdir / "plan.json"
+        sidecar = Path(f"{args.patch}.json")  # written by patch.py next to the patch
+        needed = [(item["directory"], item["name"]) for item in json.loads(sidecar.read_text(encoding="utf-8"))["dependencies"]
+                  ] if sidecar.exists() else []
         try:
             with OpenAI(timeout=600, max_retries=1) as client:
                 result = launch(client, args.model, Snapshot(repo, args.ref), patch=args.patch, config=args.config,
                                 widget=widget, workdir=workdir, host_port=args.port or free_port(),
-                                model_env=model_env, attempts=args.attempts, log=log,
+                                model_env=model_env, attempts=args.attempts, log=log, dependencies=needed,
                                 known=json.loads(kept.read_text(encoding="utf-8")) if kept.exists() else None)
         except ValueError as error:
             remember(workdir, started, started=False, error=str(error))
