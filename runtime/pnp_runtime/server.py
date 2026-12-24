@@ -177,7 +177,8 @@ def create_app(settings: Settings) -> FastAPI:
     def whoami(request: Request):
         """Whose credentials reach the assistant by this route: a check that the chat acts as the signed-in user."""
         if not settings.identity:
-            return {"user": None}
+            # The application has no request that tells who the user is: there is nothing to compare with.
+            return {"user": None, "identity": False}
         credentials = {name: request.headers[name] for name in FORWARDED_HEADERS if name in request.headers}
         try:
             with app_client(credentials) as client:

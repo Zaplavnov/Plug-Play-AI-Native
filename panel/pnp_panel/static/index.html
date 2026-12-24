@@ -444,7 +444,9 @@ function evaluateBody(project) {
       `, в среднем ${evaluation.avg_seconds} с на попытку. `,
       el('a', {href: `/api/projects/${project.id}/files/evals.yaml`, textContent: 'Задачи'}), ' · ',
       el('a', {href: `/api/projects/${project.id}/files/eval-report.json`, textContent: 'полный отчёт'})),
-    page ? el('p', {className: page.passed ? 'muted' : 'error', textContent: page.passed
+    page ? el('p', {className: page.passed ? 'muted' : 'error', textContent: page.passed && page.verified === false
+      ? 'Чат на странице отвечает по адресу, по которому к нему обращается страница. Кто вошёл, проверить нечем: у приложения нет запроса, который сообщает текущего пользователя.'
+      : page.passed
       ? 'Чат на странице действует от имени вошедшего пользователя: проверено через адрес, по которому к ассистенту обращается страница.'
       : `Чат на странице не узнаёт вошедшего пользователя (${page.detail}). Учётные данные не доходят до ассистента: проверьте путь cookie и заголовки в патче.`}) : null,
     el('div', {className: 'scroll'}, el('table', {}, el('tr', {}, el('th', {textContent: 'Задача'}), el('th', {textContent: 'Итог'}),

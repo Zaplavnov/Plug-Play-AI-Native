@@ -147,4 +147,4 @@ def test_whoami_tells_whose_credentials_reach_the_assistant(package):
     assert client.get("/whoami", headers={"cookie": "alice"}).json() == {"user": "alice"}
     assert client.get("/whoami").status_code == 401
     anonymous = TestClient(create_app(Settings(package, "http://app.test", ScriptedModel(responses=[]))))
-    assert anonymous.get("/whoami").json() == {"user": None}
+    assert anonymous.get("/whoami").json() == {"user": None, "identity": False}

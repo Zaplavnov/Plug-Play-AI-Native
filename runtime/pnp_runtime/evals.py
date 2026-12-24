@@ -255,10 +255,13 @@ def check_page(suite: Suite, environment: Callable[[], Any], assistant_url: str)
             reply = client.get(address)
         except httpx.HTTPError as error:
             return {"url": assistant_url, "passed": False, "detail": f"{type(error).__name__}: {error}"}
-    user = reply.json().get("user") if reply.status_code == 200 else None
+    answer = reply.json() if reply.status_code == 200 else {}
+    user = answer.get("user")
+    # Without an identity request the runtime cannot say whose credentials arrived: reachable, not verified.
+    verified = answer.get("identity", True)
     signed = bool(suite.setup or (suite.app and suite.app.setup))
-    passed = reply.status_code == 200 and (user is not None or not signed)
-    return {"url": assistant_url, "passed": passed, "user": user,
+    passed = reply.status_code == 200 and (user is not None or not signed or not verified)
+    return {"url": assistant_url, "passed": passed, "user": user, "verified": bool(verified and user is not None),
             "detail": "" if passed else f"HTTP {reply.status_code}: {reply.text[:200]}"}
 
 
