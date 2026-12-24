@@ -48,6 +48,16 @@ def _value_of(value, inputs: dict, responses: dict, user: str | None = None) -> 
     if isinstance(value, CurrentUser):
         if user is None:
             raise OperationError("the application did not say who the user is")
+        if value.field:
+            found = getattr(user, "profile", None)
+            try:
+                for part in value.field.split("."):
+                    found = found[part]
+            except (KeyError, TypeError, IndexError):
+                raise OperationError(f"the application's answer about the user has no field {value.field!r}") from None
+            if not isinstance(found, (str, int)) or isinstance(found, bool):
+                raise OperationError(f"field {value.field!r} of the user is not a plain value")
+            return found
         return int(user) if user.isdecimal() else user
     if isinstance(value, InputValue):
         return inputs.get(value.name, _OMITTED)

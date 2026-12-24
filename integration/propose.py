@@ -145,7 +145,8 @@ def to_catalog(survey, proposals, model):
         action = actions.get(proposals.current_user.action)
         if not action or action["method"] != "GET" or action["parameters"]:
             raise ValueError("current_user.action must be a surveyed GET action without parameters")
-        app["identity"] = {"request": f"GET {action['path']}", "field": proposals.current_user.field}
+        app["identity"] = {"request": f"GET {action['path']}", "field": proposals.current_user.field,
+                           "returns": action["returns"]}
     return {
         "model": model, "schema_version": 1, "commit": survey["commit"], "app": app,
         "capabilities": capabilities, "coverage_notes": proposals.coverage_notes,

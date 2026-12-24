@@ -129,3 +129,32 @@ def test_the_users_own_record_is_addressed_by_the_identifier_the_application_rep
             run_operation(operation, {"first_name": "Анна"}, client)
     assert seen == [("/users/oq8GWwe4F", {"firstName": "Анна", "editor": "oq8GWwe4F"}),
                     ("/users/42", {"firstName": "Анна", "editor": 42})]
+
+
+def test_a_request_may_need_another_field_of_the_user_than_the_identifier():
+    """Found on the Real World App: /contacts/:username takes the login, and the identifier there gave HTTP 500."""
+    from pnp_runtime.package import Operation
+    from pnp_runtime.tools import SignedIn
+
+    operation = Operation.model_validate({
+        "capability_id": "my_contacts", "title": "Мои контакты", "inputs": {},
+        "inputSchema": {"type": "object", "properties": {}, "required": [], "additionalProperties": False},
+        "steps": [{"id": "list", "method": "GET", "path": "/contacts/:username",
+                   "path_params": {"username": {"kind": "current_user", "field": "user.username"}},
+                   "body": None, "only_if_all_true": None}],
+        "review_required": False, "limitations": [],
+        "evidence": [{"path": "routes.ts", "start": 1, "end": 2, "excerpt": "router.get"}],
+    })
+    seen = []
+
+    def app(request: httpx.Request) -> httpx.Response:
+        seen.append(request.url.path)
+        return httpx.Response(200, json=[])
+
+    user = SignedIn("oq8GWwe4F")
+    user.profile = {"user": {"id": "oq8GWwe4F", "username": "anna"}}
+    with client_for(app) as client:
+        assert run_operation(operation, {}, client, user)["status"] == "completed"
+        with pytest.raises(OperationError, match="no field"):
+            run_operation(operation, {}, client, "oq8GWwe4F")
+    assert seen == ["/contacts/anna"]

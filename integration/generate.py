@@ -40,7 +40,10 @@ read earlier. Guard a write with only_if_all_true when the behavior requires tha
 earlier response's array has a true boolean field: source is that array, field the boolean property.
 When a request addresses the signed-in user's own record (a route such as /users/:userId for "my
 profile", or a field that must hold the user's own id), use {"kind":"current_user"}: the runtime puts
-there the identifier the application reports for the user. Never write it as a constant or an input.
+there the identifier the application reports for the user. When the request needs another plain field
+of the user (a route with the user's login, for example), add "field": the dotted path of that field
+in the response of the request named in `current_user` of the message. Never write the user's own
+identifier or login as a constant or an input.
 To clear a field send {"kind":"constant","value":null}. PATCH and PUT carry a body whenever the
 binding lists body fields; a route without body fields is called with body null.
 Return a JSON object following this schema, with no prose or Markdown:
@@ -94,7 +97,8 @@ def compile_batch(client, model, catalog, batch, label):
     return explore(
         client, model,
         [{"role": "system", "content": PROMPT + json.dumps(Operations.model_json_schema())},
-         {"role": "user", "content": json.dumps(compact, ensure_ascii=False)}],
+         {"role": "user", "content": json.dumps(
+             {**compact, "current_user": catalog.get("app", {}).get("identity")}, ensure_ascii=False)}],
         parse, max_rounds=4, label=label,
     )
 

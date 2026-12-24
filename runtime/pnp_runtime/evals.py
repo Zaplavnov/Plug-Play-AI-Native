@@ -314,6 +314,10 @@ def run_trial(
 
     messages = state.get("messages", [])
     tools = [call["name"] for message in messages for call in getattr(message, "tool_calls", None) or []]
+    # What each tool was given and what it answered: the evidence for reading a failure.
+    answers = {m.tool_call_id: str(m.content)[:400] for m in messages if m.type == "tool"}
+    calls = [{"tool": call["name"], "arguments": call["args"], "result": answers.get(call["id"])}
+             for message in messages for call in getattr(message, "tool_calls", None) or []]
     answer = next((m.content for m in reversed(messages) if m.type == "ai" and isinstance(m.content, str)), "")
     usage = [m.usage_metadata for m in messages if getattr(m, "usage_metadata", None)]
 
@@ -331,6 +335,7 @@ def run_trial(
         "capability": task.capability,
         "failures": failures,
         "tools": tools,
+        "calls": calls,
         "confirmations": confirmations,
         "model_calls": sum(1 for m in messages if m.type == "ai"),
         "tokens": sum(item.get("total_tokens", 0) for item in usage),

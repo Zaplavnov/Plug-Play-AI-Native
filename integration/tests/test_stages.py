@@ -236,7 +236,7 @@ def test_proposals_name_the_who_am_i_request_and_the_config_carries_it(surveyed)
     client = Script(wrong, right)
     catalog = propose(client, "m", surveyed)
     assert "GET action without parameters" in client.requests[1][-1]["content"]
-    assert catalog["app"]["identity"] == {"request": "GET /api/me", "field": "user.id"}
+    assert catalog["app"]["identity"] == {"request": "GET /api/me", "field": "user.id", "returns": me["returns"]}
     config = runtime_config(catalog, base_url="http://app", package="package.approved.json", model="m")
     assert 'identity:\n    request: "GET /api/me"\n    field: "user.id"' in config
 

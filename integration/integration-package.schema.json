@@ -432,6 +432,19 @@
           "const": "current_user",
           "title": "Kind",
           "type": "string"
+        },
+        "field": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Field",
+          "description": "A dotted path in the application's answer about the signed-in user; absent for the identifier itself."
         }
       },
       "required": [

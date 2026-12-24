@@ -45,6 +45,9 @@ class Constant(Record):
 class CurrentUser(Record):
     """The identifier of the user the assistant acts for, as the application itself reports it."""
     kind: Literal["current_user"]
+    # A dotted path in the application's answer about the signed-in user, such as "user.username";
+    # absent for the identifier itself.
+    field: str | None = None
 
 
 class ResponseField(Record):

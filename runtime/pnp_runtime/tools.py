@@ -96,18 +96,28 @@ def current_user_tool(request: str, client: httpx.Client) -> BaseTool:
     )
 
 
-def signed_in_user(identity, client: httpx.Client) -> str | None:
+class SignedIn(str):
+    """The identifier of the signed-in user, with the application's whole answer about them."""
+
+    profile: object = None
+
+
+def signed_in_user(identity, client: httpx.Client) -> SignedIn | None:
     """Ask the application who the forwarded credentials belong to."""
     reply = client.get(identity.request.split(" ", 1)[1], headers=AGENT_HEADERS)
     if reply.status_code >= 400:
         return None
-    value = reply.json()
+    value = profile = reply.json()
     try:
         for part in identity.field.split("."):
             value = value[part]
     except (KeyError, TypeError):
         return None
-    return str(value) if isinstance(value, (str, int)) and not isinstance(value, bool) else None
+    if not isinstance(value, (str, int)) or isinstance(value, bool):
+        return None
+    user = SignedIn(value)
+    user.profile = profile
+    return user
 
 
 def build_tools(
