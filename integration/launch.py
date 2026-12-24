@@ -311,6 +311,19 @@ def start(workdir, plan, host_port, *, wait_seconds=240, log=print, prefix="/ai"
     return "ready", f"no answer in {wait_seconds} s from: {waiting}\n{container_logs(workdir, plan)}"
 
 
+def published_openapi(api_url):
+    """The list of requests the application itself publishes, if it does: the quality report compares the survey with it."""
+    for path in ("/openapi.json", "/api/openapi.json", "/swagger.json", "/api-docs"):
+        try:
+            with urllib.request.urlopen(api_url + path, timeout=5) as reply:
+                document = json.loads(reply.read(5_000_000))
+        except (OSError, ValueError):
+            continue
+        if isinstance(document, dict) and isinstance(document.get("paths"), dict) and document["paths"]:
+            return document
+    return None
+
+
 def pack_widget(target):
     """Build the widget package from sdk/ of this repository."""
     sdk = REPOSITORY / "sdk"
@@ -493,6 +506,9 @@ def main():
                  failed_at=[repair["stage"] for repair in result["repairs"]])
         (workdir / "launch.json").write_text(json.dumps(result, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         kept.write_text(json.dumps(result["plan"], ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        document = published_openapi(result["api_url"])
+        if document:
+            (workdir / "openapi.json").write_text(json.dumps(document, ensure_ascii=False) + "\n", encoding="utf-8")
         log(f"Демо запущено: {result['url']} (попыток: {result['attempts']})")
         for note in result["notes"]:
             log(f"  ! {note}")

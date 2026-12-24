@@ -10,9 +10,11 @@ not run yet is simply absent from the report.
 The funnel counts HTTP requests of the application, written as "METHOD /path":
 found in the code, described, offered to the developer, approved, compiled into
 tools. A request lost between two steps is listed by name, so a low number can
-be traced to its cause. The first step is the model's own list of routes; an
-application that publishes OpenAPI gives a list no model wrote, and --openapi
-compares the survey with it.
+be traced to its cause. The first step is the model's own list of routes, so the
+survey is also compared with two lists no model wrote: the route declarations
+found in the code by a plain search (repo/ in WORKDIR), and the OpenAPI document
+of the application when it publishes one (--openapi, or demo/openapi.json that
+the launch stage saves).
 """
 
 import argparse
@@ -120,8 +122,12 @@ def report(workdir, evaluation=None, openapi=None):
     if evaluation:
         result["assistant"] = {key: evaluation["summary"][key]
                                for key in ("tasks", "trials_per_task", "pass_rate", "pass_k")}
+    openapi = openapi or read(workdir / "demo" / "openapi.json")
     if openapi:
         result["independent"] = against_openapi(openapi, steps)
+    survey = read(workdir / "survey.json")
+    if survey and (workdir / "repo").is_dir():
+        result["declared"] = against_code(workdir / "repo", survey)
     return result
 
 
@@ -134,11 +140,61 @@ def shape(text):
 def against_openapi(document, steps):
     """The described requests against the list the application itself publishes, which no model wrote."""
     published = {shape(f"{method.upper()} {path}") for path, item in document["paths"].items()
-                 for method in item if method in {"get", "post", "put", "patch", "delete"}}
+                 for method in item if method in {"get", "post", "put", "patch", "delete"}
+                 and not NOT_FOR_ASSISTANT.search(path)}  # the survey leaves health checks and the like out
     described = {shape(text) for entry in steps if entry["step"] == "described" for text in entry["requests"]}
     return {"published": len(published), "described": len(published & described),
             "recall": share(len(published & described), len(published)),
             "missed": sorted(published - described), "invented": sorted(described - published)}
+
+
+# router.get('/path', ...) of Express, Fastify and Koa; @router.get("/path") of FastAPI and Flask.
+# The receiver's name tells a declaration from a client call such as api.get('/path').
+DECLARATIONS = (
+    re.compile(r"""\b(?:app|server|fastify|\w*[Rr]outer|\w*[Rr]outes?)\.(get|post|put|patch|delete)\(\s*['"`](/[^'"`]*)['"`]\s*,"""),
+    re.compile(r"""^\s*@\w+\.(get|post|put|patch|delete)\(\s*['"](/?[^'"]*)['"]""", re.MULTILINE),
+)
+SOURCES = {".js", ".ts", ".mjs", ".cjs", ".py"}
+SKIPPED = re.compile(r"(^|/)(node_modules|\.venv|venv|dist|build|tests?|__tests__|e2e|cypress|migrations|src/(components|pages|hooks))(/|$)"
+                     r"|\.(test|spec|d)\.|(^|/)(frontend|client|web|ui)/")
+NOT_FOR_ASSISTANT = re.compile(r"health|metrics|docs|openapi|swagger|events|stream|favicon|static|[*$]")
+
+
+def declarations(repo):
+    """Route declarations found by a plain search: (method, path as written, file)."""
+    found = []
+    for path in sorted(repo.rglob("*")):
+        name = path.relative_to(repo).as_posix()
+        if path.suffix not in SOURCES or SKIPPED.search(name) or not path.is_file() or path.stat().st_size > 400_000:
+            continue
+        text = path.read_text(encoding="utf-8", errors="ignore")
+        for pattern in DECLARATIONS:
+            found += [(match[1].upper(), match[2] or "/", name) for match in pattern.finditer(text)]
+    return found
+
+
+def against_code(repo, survey):
+    """The described requests against the declarations in the code. A router is mounted under a prefix the
+    search does not know, so a declaration counts as described when a described request with the same
+    method ends with its path; for a bare "/" the described request must cite the same file or carry the
+    file's name in its path (expense.routes.ts and /api/expenses)."""
+    described = [(action["method"], shape(request(action)).split(" ", 1)[1],
+                  {item["path"] for item in action.get("evidence", [])}) for action in survey["actions"]]
+    declared, missed = set(), set()
+    for method, path, file in declarations(repo):
+        tail = shape(f"{method} {path}").split(" ", 1)[1]
+        # expense.routes.ts -> "expense": a bare "/" there is the list or the creation of expenses.
+        word = re.split(r"[._-]|(?<=[a-z])(?=[A-Z])", Path(file).name)[0].lower().rstrip("s")
+        if NOT_FOR_ASSISTANT.search(path) or (tail == "/" and word in {"app", "main", "server", "index"}):
+            continue
+        declared.add((method, path, file))
+        if not any(method == other and (
+                (file in files or word[:max(4, len(word) - 2)] in route.replace("-", "").replace("_", "").lower()) if tail == "/"
+                else (route.endswith(tail) or file in files and tail in route))
+                   for other, route, files in described):
+            missed.add(f"{method} {path} ({file})")
+    return {"declared": len(declared), "described": len(declared) - len(missed),
+            "recall": share(len(declared) - len(missed), len(declared)), "missed": sorted(missed)}
 
 
 NAMES = {"found": "найдено в коде", "described": "описано в обзоре", "offered": "предложено",
@@ -164,6 +220,9 @@ def render(result):
         lines.append("Сверка с OpenAPI приложения: описано {described} из {published} запросов, "
                      "пропущено {0}, лишних {1}".format(len(result["independent"]["missed"]),
                                                        len(result["independent"]["invented"]), **result["independent"]))
+    if result.get("declared", {}).get("declared"):
+        lines.append("Сверка с объявлениями маршрутов в коде: описано {described} из {declared}, "
+                     "не описано {0}".format(len(result["declared"]["missed"]), **result["declared"]))
     if "assistant" in result:
         lines.append("Ассистент: задач {tasks}, прогонов каждой {trials_per_task}, решено {pass_rate:.0%}, "
                      "стабильно решено {pass_k:.0%}".format(**result["assistant"]))

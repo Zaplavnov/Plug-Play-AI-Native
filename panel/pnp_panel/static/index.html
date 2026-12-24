@@ -419,6 +419,10 @@ function qualityCard(report) {
       : `Демо не поднялось: ${report.launch.error}`),
     total.seconds && `Этапы заняли ${duration(total.seconds)}` + (total.requests
       ? `, запросов к модели ${total.requests}, токенов ${total.input_tokens + total.output_tokens}.` : '.'),
+    report.declared && report.declared.declared ? `Сверка без модели: простым поиском в коде найдено объявлений маршрутов ${report.declared.declared}, из них в обзоре описано ${report.declared.described}`
+      + (report.declared.missed.length ? `. Не описаны: ${report.declared.missed.join(', ')}.` : '.') : null,
+    report.independent ? `Сверка с OpenAPI самого приложения: описано ${report.independent.described} из ${report.independent.published} запросов`
+      + (report.independent.missed.length ? `. Не описаны: ${report.independent.missed.join(', ')}.` : '.') : null,
   ].filter(Boolean);
   return el('div', {className: 'card'},
     el('h3', {textContent: 'Метрики прогона', style: 'margin:0 0 4px;font-size:15px'}),

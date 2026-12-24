@@ -62,3 +62,24 @@ def test_the_survey_is_checked_against_the_list_the_application_publishes(tmp_pa
     independent = report.report(run(tmp_path), openapi=openapi)["independent"]
     assert independent["published"] == 5 and independent["described"] == 3 and independent["recall"] == 0.6
     assert independent["missed"] == ["POST /login", "PUT /todos/{}"] and independent["invented"] == []
+
+
+def test_the_survey_is_checked_against_route_declarations_found_without_a_model(tmp_path):
+    """Found on Smart-Expense-AI: the survey left out four admin routes, and nothing said so."""
+    routes = tmp_path / "repo" / "server" / "routes"
+    routes.mkdir(parents=True)
+    (routes / "expenses.js").write_text(
+        "router.get('/', list);\nrouter.post('/', create);\nrouter.delete('/:id', remove);\n", encoding="utf-8")
+    (routes / "admin.js").write_text("router.get('/overview', overview);\napp.get('/health', ok);\n", encoding="utf-8")
+    client = tmp_path / "repo" / "client" / "src"
+    client.mkdir(parents=True)
+    (client / "api.js").write_text("api.get('/expenses', config);\nrouter.get('/never', page);\n", encoding="utf-8")
+    cited = [{"path": "server/routes/expenses.js"}]
+    write(tmp_path / "survey.json", {"actions": [
+        {"method": "GET", "path": "/api/expenses", "evidence": cited},
+        {"method": "DELETE", "path": "/api/expenses/:expenseId", "evidence": cited},
+    ]})
+    declared = report.report(tmp_path)["declared"]
+    assert declared == {"declared": 4, "described": 2, "recall": 0.5,
+                        "missed": ["GET /overview (server/routes/admin.js)", "POST / (server/routes/expenses.js)"]}
+    assert "описано 2 из 4" in report.render(report.report(tmp_path))
