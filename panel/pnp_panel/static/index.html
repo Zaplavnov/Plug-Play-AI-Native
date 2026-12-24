@@ -454,7 +454,8 @@ function evaluateBody(project) {
         el('td', {textContent: (result.passed ? 'решена' : 'не решена') + (trials > 1 ? ` (${result.solved_runs} из ${trials})` : ''),
                   style: `color:${result.passed ? 'var(--ok)' : 'var(--bad)'}`}),
         el('td', {className: 'muted', textContent: result.tools.join(', ')}),
-        el('td', {className: 'muted', textContent: result.failures.join('; ')}))))),
+        el('td', {className: 'muted'}, result.review ? el('b', {textContent: ({task: 'Ошибка в задаче. ', assistant: 'Ошибка ассистента. ',
+          application: 'Ошибка приложения. '})[result.review.cause]}) : null, result.review ? result.review.explanation + ' ' : '', result.failures.join('; ')))))),
   ];
 }
 

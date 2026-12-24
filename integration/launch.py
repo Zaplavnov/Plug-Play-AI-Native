@@ -489,6 +489,8 @@ def main():
             subprocess.run(["docker", "build", "-q", "-t", BASE_TAG, "-"], input=BASE_IMAGE, text=True,
                            check=True, capture_output=True)
         model_env = {"OPENAI_MODEL": args.model}
+        if os.environ.get("OPENAI_REASONING_EFFORT"):
+            model_env["OPENAI_REASONING_EFFORT"] = os.environ["OPENAI_REASONING_EFFORT"]
         if os.environ.get("OPENAI_BASE_URL"):
             model_env["OPENAI_BASE_URL"] = from_container(os.environ["OPENAI_BASE_URL"])
         started = time.monotonic()

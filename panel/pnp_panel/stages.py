@@ -56,7 +56,10 @@ def commands(project: Project, stage: str, *, git_url: str | None = None, model:
         return [stage_script("tasks", out("survey.json"), out("catalog.approved.json"), "--model", model, *api,
                              "--output", out("evals.yaml")),
                 ["uv", "run", "--project", str(REPOSITORY / "runtime"), "pnp-eval", out("pnp.yaml"), out("evals.yaml"),
-                 *api, *page, "--trials", str(trials), "--output", out("eval-report.json")]]
+                 *api, *page, "--trials", str(trials), "--output", out("eval-report.json")],
+                # A task is written by a model too: each failure is attributed to the task, the assistant or the application.
+                stage_script("review", out("evals.yaml"), out("eval-report.json"), out("catalog.approved.json"),
+                             out("survey.json"), "--model", model, "--output", out("eval-review.json"))]
     raise ProjectError(f"Этап {stage} не запускается командой.")
 
 
@@ -119,6 +122,7 @@ class Runner:
         project.reset_after(stage)
         if stage == "evaluate":
             project.file("eval-report.json").unlink(missing_ok=True)
+            project.file("eval-review.json").unlink(missing_ok=True)
         project.update(stage, status="running", error=None, started=now(), finished=None)
         thread = threading.Thread(target=self._run, args=(project, stage, lines), daemon=True)
         self.threads[project.id] = thread

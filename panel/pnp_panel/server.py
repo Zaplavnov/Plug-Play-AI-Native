@@ -62,13 +62,14 @@ def overview(project: Project) -> dict:
         summary["launch"]["alive"] = listens(urlsplit(launch["url"]).port)
     if project.file("eval-report.json").exists():
         evaluation = project.read_json("eval-report.json")
+        review = project.read_json("eval-review.json") if project.file("eval-review.json").exists() else {}
         summary["evaluate"] = {
             **{key: evaluation["summary"][key] for key in ("tasks", "trials_per_task", "pass_rate", "pass_k", "avg_seconds")},
             # A task counts as solved when every attempt solved it; what went wrong comes from the first that did not.
             "results": [{"task": task, "passed": all(run["passed"] for run in runs),
                          "solved_runs": sum(run["passed"] for run in runs),
                          "failures": next((run["failures"] for run in runs if not run["passed"]), []),
-                         "tools": runs[0]["tools"]} for task, runs in evaluation["results"].items()],
+                         "tools": runs[0]["tools"], "review": review.get(task)} for task, runs in evaluation["results"].items()],
             "page": evaluation.get("page"),
         }
     try:

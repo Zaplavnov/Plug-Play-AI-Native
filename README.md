@@ -11,7 +11,7 @@
 
 ```bash
 cd panel
-OPENAI_API_KEY=... OPENAI_MODEL=YOUR_MODEL uv run pnp-panel     # при необходимости OPENAI_BASE_URL
+OPENAI_API_KEY=... OPENAI_MODEL=YOUR_MODEL uv run pnp-panel     # при необходимости OPENAI_BASE_URL, OPENAI_REASONING_EFFORT=medium
 ```
 
 Откройте <http://127.0.0.1:8720>, вставьте ссылку на публичный Git-репозиторий React-приложения с HTTP API (или загрузите zip с кодом) и пройдите шаги по порядку:

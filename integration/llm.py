@@ -2,6 +2,7 @@
 
 import atexit
 import json
+import os
 import sys
 import time
 
@@ -29,6 +30,8 @@ def print_usage():
 
 def ask(client, model, messages, **options):
     """One model call; a transient failure of the provider is retried."""
+    if os.environ.get("OPENAI_REASONING_EFFORT"):  # low, medium, high: for models that reason before answering
+        options = {"reasoning_effort": os.environ["OPENAI_REASONING_EFFORT"], **options}
     for attempt in range(4):
         try:
             response = client.chat.completions.create(model=model, messages=messages, **options)
