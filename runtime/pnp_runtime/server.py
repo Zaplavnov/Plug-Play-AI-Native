@@ -202,7 +202,9 @@ def create_app(settings: Settings) -> FastAPI:
 
     @app.get("/health")
     def health():
-        return {"status": "ok", "tools": [op.capability_id for op in settings.package.operations]}
+        return {"status": "ok", "tools": [op.capability_id for op in settings.package.operations],
+                # What the chat shows instead of tool names: the user reads actions, not identifiers.
+                "titles": {op.capability_id: op.title for op in settings.package.operations}}
 
     return app
 

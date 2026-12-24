@@ -49,7 +49,9 @@ def test_confirmation_round_trip_forwards_credentials(package):
 
 def test_health(package):
     client = TestClient(create_app(Settings(package, "http://app.test", ScriptedModel(responses=[]))))
-    assert "show_project_board" in client.get("/health").json()["tools"]
+    health = client.get("/health").json()
+    assert "show_project_board" in health["tools"] and set(health["titles"]) == set(health["tools"])
+    assert all(title and title != name for name, title in health["titles"].items())
 
 
 def identified(package, model, app, **extra):

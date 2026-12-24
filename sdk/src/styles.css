@@ -44,7 +44,7 @@
 .pnp-confirm { border: 1px solid var(--pnp-border); border-radius: 12px; padding: 10px 12px; background: #fffbeb; }
 .pnp-confirm-title { font-weight: 600; margin-bottom: 4px; }
 .pnp-confirm-args { margin: 6px 0 10px; padding: 0; list-style: none; font-size: 13px; color: #374151; }
-.pnp-confirm-more { margin: -4px 0 10px; font-size: 12px; color: var(--pnp-muted); }
+.pnp-confirm-more { margin: 2px 0 10px; font-size: 12px; color: var(--pnp-muted); }
 .pnp-confirm-more summary { cursor: pointer; }
 .pnp-confirm-more .pnp-confirm-args { margin: 4px 0 0; font-size: 12px; word-break: break-all; }
 .pnp-confirm-actions { display: flex; gap: 8px; }
