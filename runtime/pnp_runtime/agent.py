@@ -57,6 +57,7 @@ def build_agent(
     max_tool_calls: int = MAX_TOOL_CALLS,
     audit=None,
     identity_request: str | None = None,
+    user: str | None = None,
     today: date | None = None,
 ):
     """Build the agent graph for one application.
@@ -77,7 +78,7 @@ def build_agent(
         for operation in package.operations
         if operation.needs_confirmation
     }
-    tools = build_tools(package, client, audit)
+    tools = build_tools(package, client, audit, user)
     prompt = SYSTEM_PROMPT.format(app_name=app_name, app_description=app_description).strip()
     if identity_request and all(tool.name != CURRENT_USER for tool in tools):
         tools.append(current_user_tool(identity_request, client))

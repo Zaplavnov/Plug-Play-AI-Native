@@ -9,6 +9,7 @@ approved policy to the result (pnp-approve package).
 
 import argparse
 import json
+import re
 import os
 import sys
 from concurrent.futures import ThreadPoolExecutor
@@ -37,6 +38,9 @@ required inputs. A value is {"kind":"input","name":...}, {"kind":"constant","val
 {"kind":"append_unique","source":<response_field>,"item":<input or constant>} to add one item to a list
 read earlier. Guard a write with only_if_all_true when the behavior requires that every item of an
 earlier response's array has a true boolean field: source is that array, field the boolean property.
+When a request addresses the signed-in user's own record (a route such as /users/:userId for "my
+profile", or a field that must hold the user's own id), use {"kind":"current_user"}: the runtime puts
+there the identifier the application reports for the user. Never write it as a constant or an input.
 To clear a field send {"kind":"constant","value":null}. PATCH and PUT carry a body whenever the
 binding lists body fields; a route without body fields is called with body null.
 Return a JSON object following this schema, with no prose or Markdown:
@@ -51,6 +55,11 @@ def check_usage(operation, capability):
     for step in operation.steps:
         if (step.method, step.path) in takes_body and step.method in {"PATCH", "PUT"} and not step.body:
             raise ValueError(f"{operation.capability_id}: {step.method} {step.path} must send a body")
+        for name, value in step.path_params.items():
+            # "current_user.id", "{me}", ":userId": a reference written as a literal value.
+            if getattr(value, "kind", None) == "constant" and re.search(r"(?i)user|current|self|\bme\b|[{}.$:]", str(value.value)):
+                raise ValueError(f"{operation.capability_id}: route parameter {name} is not a literal value; take it from "
+                                 "an input, or use {\"kind\":\"current_user\"} for the user's own record")
         for value in [*step.path_params.values(), *(step.query or {}).values(), *(step.body or {}).values()]:
             item = getattr(value, "item", value)
             if getattr(item, "kind", None) == "input":

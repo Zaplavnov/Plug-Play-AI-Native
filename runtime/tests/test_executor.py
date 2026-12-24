@@ -98,3 +98,34 @@ def test_invalid_inputs_send_nothing(operations, inputs):
     with client_for(app) as client, pytest.raises(OperationError):
         run_operation(operations["complete_task_if_subtasks_done"], inputs, client)
     assert app.requests == []
+
+
+def test_the_users_own_record_is_addressed_by_the_identifier_the_application_reports():
+    """A route such as /users/:userId for "my profile" takes the id from the application, not from the model."""
+    from pnp_runtime.package import Operation
+
+    operation = Operation.model_validate({
+        "capability_id": "set_my_name", "title": "Изменить своё имя",
+        "inputs": {"first_name": {"type": "string", "description": "Новое имя."}},
+        "inputSchema": {"type": "object", "properties": {"first_name": {"type": "string", "description": "Новое имя."}},
+                        "required": ["first_name"], "additionalProperties": False},
+        "steps": [{"id": "update", "method": "PATCH", "path": "/users/:userId",
+                   "path_params": {"userId": {"kind": "current_user"}},
+                   "body": {"firstName": {"kind": "input", "name": "first_name"}, "editor": {"kind": "current_user"}},
+                   "only_if_all_true": None}],
+        "review_required": False, "limitations": [],
+        "evidence": [{"path": "routes.ts", "start": 1, "end": 2, "excerpt": "router.patch"}],
+    })
+    seen = []
+
+    def app(request: httpx.Request) -> httpx.Response:
+        seen.append((request.url.path, json.loads(request.content)))
+        return httpx.Response(200, json={})
+
+    with client_for(app) as client:
+        assert run_operation(operation, {"first_name": "Анна"}, client, "oq8GWwe4F")["status"] == "completed"
+        assert run_operation(operation, {"first_name": "Анна"}, client, "42")["status"] == "completed"
+        with pytest.raises(OperationError, match="who the user is"):
+            run_operation(operation, {"first_name": "Анна"}, client)
+    assert seen == [("/users/oq8GWwe4F", {"firstName": "Анна", "editor": "oq8GWwe4F"}),
+                    ("/users/42", {"firstName": "Анна", "editor": 42})]

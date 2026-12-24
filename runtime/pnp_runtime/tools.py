@@ -31,11 +31,13 @@ def describe(operation: Operation) -> str:
     return text
 
 
-def _make_tool(operation: Operation, client: httpx.Client, audit: Callable[[dict], None] | None) -> BaseTool:
+def _make_tool(
+    operation: Operation, client: httpx.Client, audit: Callable[[dict], None] | None, user: str | None
+) -> BaseTool:
     def call(**inputs) -> str:
         inputs = {name: value for name, value in inputs.items() if value is not None}  # null means "not given"
         try:
-            outcome = run_operation(operation, inputs, client)
+            outcome = run_operation(operation, inputs, client, user)
         except OperationError as error:
             outcome = {"status": "rejected", "error": "INVALID_ARGUMENT", "message": str(error)}
         except httpx.HTTPError as error:
@@ -94,11 +96,26 @@ def current_user_tool(request: str, client: httpx.Client) -> BaseTool:
     )
 
 
+def signed_in_user(identity, client: httpx.Client) -> str | None:
+    """Ask the application who the forwarded credentials belong to."""
+    reply = client.get(identity.request.split(" ", 1)[1], headers=AGENT_HEADERS)
+    if reply.status_code >= 400:
+        return None
+    value = reply.json()
+    try:
+        for part in identity.field.split("."):
+            value = value[part]
+    except (KeyError, TypeError):
+        return None
+    return str(value) if isinstance(value, (str, int)) and not isinstance(value, bool) else None
+
+
 def build_tools(
-    package: Package, client: httpx.Client, audit: Callable[[dict], None] | None = None
+    package: Package, client: httpx.Client, audit: Callable[[dict], None] | None = None, user: str | None = None
 ) -> list[BaseTool]:
     """One tool per operation; the model sees only name, description and inputSchema.
 
-    ``audit`` receives a record of every operation that was actually run.
+    ``audit`` receives a record of every operation that was actually run; ``user`` is the
+    identifier of the signed-in user for operations on the user's own record.
     """
-    return [_make_tool(operation, client, audit) for operation in package.operations]
+    return [_make_tool(operation, client, audit, user) for operation in package.operations]

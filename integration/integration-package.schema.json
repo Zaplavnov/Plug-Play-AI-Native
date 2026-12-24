@@ -323,6 +323,9 @@
                 },
                 {
                   "$ref": "#/$defs/Constant"
+                },
+                {
+                  "$ref": "#/$defs/CurrentUser"
                 }
               ]
             }
@@ -341,6 +344,9 @@
                     },
                     {
                       "$ref": "#/$defs/Constant"
+                    },
+                    {
+                      "$ref": "#/$defs/CurrentUser"
                     }
                   ]
                 }
@@ -364,7 +370,8 @@
                       "append_unique": "#/$defs/AppendUnique",
                       "constant": "#/$defs/Constant",
                       "input": "#/$defs/InputValue",
-                      "response_field": "#/$defs/ResponseField"
+                      "response_field": "#/$defs/ResponseField",
+                      "current_user": "#/$defs/CurrentUser"
                     },
                     "propertyName": "kind"
                   },
@@ -380,6 +387,9 @@
                     },
                     {
                       "$ref": "#/$defs/AppendUnique"
+                    },
+                    {
+                      "$ref": "#/$defs/CurrentUser"
                     }
                   ]
                 }
@@ -412,6 +422,22 @@
         "only_if_all_true"
       ],
       "title": "Step",
+      "type": "object"
+    },
+    "CurrentUser": {
+      "additionalProperties": false,
+      "description": "The identifier of the user the assistant acts for, as the application itself reports it.",
+      "properties": {
+        "kind": {
+          "const": "current_user",
+          "title": "Kind",
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind"
+      ],
+      "title": "CurrentUser",
       "type": "object"
     }
   },

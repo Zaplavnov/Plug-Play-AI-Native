@@ -33,6 +33,7 @@ from langgraph.types import Command
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from .agent import build_agent
+from .tools import signed_in_user
 from .config import Config, ConfigError, load_config, load_approved_package
 from .package import Package
 from .trace import TraceWriter
@@ -193,17 +194,35 @@ def _check(client: httpx.Client, check: Check, saved: dict[str, Any]) -> list[st
     return failures
 
 
-def _prepare(client: httpx.Client, task: Task, before: list[Setup], headers: dict[str, str], saved: dict) -> None:
+# The last sign-in that worked, per application: what the suite's setup saved and the session cookies.
+_SIGNED_IN: dict[str, tuple[dict, dict]] = {}
+
+
+def _prepare(
+    client: httpx.Client, task: Task, before: list[Setup], headers: dict[str, str], saved: dict, *, reuse: bool = False
+) -> None:
     """Bring the application to the state the task starts from; the client then acts as the suite's user."""
-    def send(steps: list[Setup]) -> None:
+    def send(steps: list[Setup]) -> int | None:
         for step in steps:
             reply = _send(client, step.request, step.body, saved)
+            if reply.status_code == 429 and steps is before and str(client.base_url) in _SIGNED_IN:
+                return 429
             if reply.status_code >= 400:
                 raise EvalError(f"setup of {task.id} failed: {step.request} -> HTTP {reply.status_code}: {reply.text[:300]}")
             if step.save:
                 saved[step.save] = reply.json()
 
-    send(before)
+    known = set(saved)
+    # A rehearsal checks the tasks, not the sign-in: one sign-in serves all of them, so that an
+    # application that limits sign-ins still has attempts left for the evaluation itself.
+    if (reuse and str(client.base_url) in _SIGNED_IN) or send(before) == 429:
+        # The application limits how often one may sign in or register (20 attempts in 15 minutes is
+        # common): the task then runs as the user of the previous task instead of failing.
+        values, cookies = _SIGNED_IN[str(client.base_url)]
+        saved.update(values)
+        client.cookies.update(cookies)
+    elif before:
+        _SIGNED_IN[str(client.base_url)] = ({key: saved[key] for key in set(saved) - known}, dict(client.cookies))
     # A token the sign-in returned goes into every later request, the assistant's included.
     client.headers.update(_fill(headers, saved))
     send(task.setup)
@@ -247,7 +266,7 @@ def rehearse(task: Task, client: httpx.Client, before: list[Setup] = (), headers
     """What is wrong with the task itself, found without an agent: its setup and the requests of its checks."""
     saved: dict[str, Any] = {"env": {}, "run": uuid.uuid4().hex[:6]}
     try:
-        _prepare(client, task, list(before), headers or {}, saved)
+        _prepare(client, task, list(before), headers or {}, saved, reuse=True)
         replies = [(check.request, _send(client, check.request, None, saved).status_code) for check in task.checks]
     except (EvalError, KeyError, IndexError, TypeError, ValueError) as error:
         return [f"{type(error).__name__}: {error}"]
@@ -262,11 +281,13 @@ def run_trial(
     saved: dict[str, Any] = {"env": env or {}, "run": uuid.uuid4().hex[:6]}
     _prepare(client, task, list(before), headers or {}, saved)
 
+    identity = config.application.identity
     agent = build_agent(
         package, client, model,
+        user=signed_in_user(identity, client) if identity else None,
         app_name=config.application.name, app_description=config.application.description,
         max_model_calls=config.limits.model_calls, max_tool_calls=config.limits.tool_calls,
-        identity_request=config.application.identity.request if config.application.identity else None,
+        identity_request=identity.request if identity else None,
     )
     thread = {"configurable": {"thread_id": f"{task.id}:{uuid.uuid4()}"}}
     if config.trace.path:

@@ -11,7 +11,7 @@ from urllib.parse import quote
 
 import httpx
 
-from .package import AppendUnique, Constant, InputValue, Operation, ResponseField
+from .package import AppendUnique, Constant, CurrentUser, InputValue, Operation, ResponseField
 
 _TYPES = {"integer": int, "string": str, "boolean": bool}
 _SEGMENT = re.compile(r"[A-Za-z0-9_-]+")
@@ -44,7 +44,11 @@ class OperationError(ValueError):
 _OMITTED = object()
 
 
-def _value_of(value, inputs: dict, responses: dict) -> Any:
+def _value_of(value, inputs: dict, responses: dict, user: str | None = None) -> Any:
+    if isinstance(value, CurrentUser):
+        if user is None:
+            raise OperationError("the application did not say who the user is")
+        return int(user) if user.isdecimal() else user
     if isinstance(value, InputValue):
         return inputs.get(value.name, _OMITTED)
     if isinstance(value, Constant):
@@ -80,10 +84,11 @@ def check_inputs(operation: Operation, inputs: dict) -> None:
             raise OperationError(f"{operation.capability_id}: {name} must be {field.type}")
 
 
-def run_operation(operation: Operation, inputs: dict, client: httpx.Client) -> dict:
+def run_operation(operation: Operation, inputs: dict, client: httpx.Client, user: str | None = None) -> dict:
     """Run one operation and return its outcome.
 
-    ``client`` carries the application base URL and the caller's credentials.
+    ``client`` carries the application base URL and the caller's credentials; ``user`` is the
+    identifier the application gave for them, for requests that address the user's own record.
     The result always has ``status``: ``completed``, ``blocked_by_condition``
     or ``http_error`` (with a typed ``error``); ``trace`` lists the requests
     that were actually sent.
@@ -104,15 +109,15 @@ def run_operation(operation: Operation, inputs: dict, client: httpx.Client) -> d
                     "condition": f"every item of {guard.source.step}.{guard.source.field} must have {guard.field} = true",
                     "trace": trace,
                 }
-        params = {name: str(_value_of(value, inputs, responses)) for name, value in step.path_params.items()}
+        params = {name: str(_value_of(value, inputs, responses, user)) for name, value in step.path_params.items()}
         if any(not _SEGMENT.fullmatch(value) for value in params.values()):
             raise OperationError(f"{step.id}: route argument must be a single path segment")
         path = _PLACEHOLDER.sub(lambda match: quote(params[match[1]], safe=""), step.path)
         body = None
         if step.body is not None:
-            body = {key: _value_of(value, inputs, responses) for key, value in step.body.items()}
+            body = {key: _value_of(value, inputs, responses, user) for key, value in step.body.items()}
             body = {key: value for key, value in body.items() if value is not _OMITTED}
-        query = {key: _value_of(value, inputs, responses) for key, value in (step.query or {}).items()}
+        query = {key: _value_of(value, inputs, responses, user) for key, value in (step.query or {}).items()}
         query = {
             key: str(value).lower() if isinstance(value, bool) else value
             for key, value in query.items() if value is not _OMITTED

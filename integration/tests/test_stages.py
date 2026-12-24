@@ -239,3 +239,18 @@ def test_proposals_name_the_who_am_i_request_and_the_config_carries_it(surveyed)
     assert catalog["app"]["identity"] == {"request": "GET /api/me", "field": "user.id"}
     config = runtime_config(catalog, base_url="http://app", package="package.approved.json", model="m")
     assert 'identity:\n    request: "GET /api/me"\n    field: "user.id"' in config
+
+
+def test_the_users_own_record_is_addressed_by_current_user_not_by_a_made_up_constant():
+    """Found on the Real World App: "/users/:userId" for "my profile" was compiled with the constant "current_user.id"."""
+    mine = {"capability_id": "x", "inputs": {"name": {"type": "string", "description": "Имя."}},
+            "steps": [{**step("go", "PATCH", "/api/users/:id"), "body": {"name": {"kind": "input", "name": "name"}}}]}
+    binding = {"bindings": [{"method": "PATCH", "path": "/api/users/:id", "inputs": "Параметры: id (path, string), name (body, string)"}]}
+
+    def compiled(value):
+        mine["steps"][0]["path_params"] = {"id": value}
+        return Operations.model_validate({"operations": [mine]}).operations[0]
+
+    with pytest.raises(ValueError, match="current_user"):
+        check_usage(compiled({"kind": "constant", "value": "current_user.id"}), binding)
+    check_usage(compiled({"kind": "current_user"}), binding)

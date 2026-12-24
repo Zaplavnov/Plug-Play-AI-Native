@@ -200,6 +200,33 @@ def test_a_suite_signs_in_and_sends_the_token_with_every_later_request(package):
     assert seen[0] == ("/login", None) and all(header == "Bearer t-1" for _, header in seen[1:])
 
 
+def test_an_application_that_limits_sign_ins_is_evaluated_as_the_user_of_the_previous_task(package):
+    """Found on expense-tracker: 20 registrations in 15 minutes, a fresh user per task is the 21st."""
+    logins, tracker = [], TinyTracker()
+
+    def application(request):
+        if request.url.path == "/login":
+            logins.append(request)
+            return httpx.Response(200, json={"token": "t-1"}) if len(logins) == 1 else httpx.Response(429)
+        return tracker(request) if request.headers.get("authorization") == "Bearer t-1" else httpx.Response(401)
+
+    @contextmanager
+    def running_app():
+        with httpx.Client(base_url="http://limited.test", transport=httpx.MockTransport(application)) as client:
+            yield client
+
+    task = {"prompt": "Что с задачей {task.id}?", "answer_contains": ["{task.id}"],
+            "setup": [{"request": "POST /api/tasks", "body": {"title": "Демо"}, "save": "task"}]}
+    limited = Suite.model_validate({
+        "setup": [{"request": "POST /login", "body": {"user": "u{run}"}, "save": "login"}],
+        "headers": {"Authorization": "Bearer {login.token}"},
+        "tasks": [{**task, "id": "first"}, {**task, "id": "second"}],
+    })
+    answers = [AIMessage(content="Задача 7 в работе"), AIMessage(content="Задача 8 в работе")]
+    report = run_suite(limited, package, CONFIG, ScriptedModel(responses=answers), running_app)
+    assert len(logins) == 2 and report["summary"]["pass_rate"] == 1
+
+
 @pytest.mark.parametrize("answer, text, found", [
     ("Бюджет: ₹7,654.00", "7654", True),
     ("Доход 321,45 ₽ за май", "321.45", True),
