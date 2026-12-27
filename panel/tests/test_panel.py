@@ -38,7 +38,7 @@ def writer(path: Path, document) -> list[str]:
     return [sys.executable, "-c", f"import sys; open({str(path)!r}, 'w').write({text!r}); print('готово')"]
 
 
-def fake_commands(project, stage, *, model, git_url=None):
+def fake_commands(project, stage, *, model, git_url=None, trials=1):
     if stage == "survey":
         return [writer(project.file("survey.json"), SURVEY)]
     if stage == "propose":
@@ -54,10 +54,18 @@ def fake_commands(project, stage, *, model, git_url=None):
         return [writer(project.file("package.approved.json"), package), writer(project.file("pnp.yaml"), config)]
     if stage == "launch":
         project.file("demo").mkdir(exist_ok=True)
-        launched = {"url": "http://127.0.0.1:8730/", "attempts": 2, "notes": [], "repairs": [{"attempt": 1, "stage": "build", "logs": "x"}]}
+        launched = {"url": "http://127.0.0.1:8730/", "assistant_url": "http://127.0.0.1:8730/api/pnp-ai",
+                    "attempts": 2, "notes": [], "repairs": [{"attempt": 1, "stage": "build", "logs": "x"}]}
         return [writer(project.file("demo/compose.json"), {}), writer(project.file("demo/launch.json"), launched)]
     if stage == "stop":
         return [writer(project.file("stopped"), "yes")]
+    if stage == "evaluate":
+        run = lambda passed: {"passed": passed, "failures": [] if passed else ["GET /items: нет товара"], "tools": ["add_item"]}  # noqa: E731
+        measured = {"summary": {"tasks": 2, "trials_per_task": trials, "pass_rate": 0.5, "pass_k": 0.5, "avg_seconds": 3.0},
+                    "results": {"list": [run(True)] * trials, "add": [run(False)] * trials},
+                    "page": {"url": "http://127.0.0.1:1/ai", "passed": True, "user": "7", "detail": ""}}
+        # Like pnp-eval: the report is written, and the exit code says that a task was not solved.
+        return [writer(project.file("eval-report.json"), measured), [sys.executable, "-c", "import sys; sys.exit(1)"]]
     raise AssertionError(stage)
 
 
@@ -183,7 +191,13 @@ def test_page_is_served(panel):
 def test_demo_starts_after_tools_and_patch_and_stops_when_its_inputs_change(panel, monkeypatch):
     client, runner = panel
     monkeypatch.setattr("pnp_panel.stages.apply_approval_to_package", lambda project: None)
-    monkeypatch.setattr("pnp_panel.server.demo_ready", lambda address: True)
+
+    def demo_is_ready(address, assistant_path):
+        assert address.port == 8730
+        assert assistant_path == "/api/pnp-ai"
+        return True
+
+    monkeypatch.setattr("pnp_panel.server.demo_ready", demo_is_ready)
     monkeypatch.setitem(FAIL_PATCH, "fail", False)
     pid = upload(client, {"server.js": "x"}).json()["id"]
     endpoint = {}
@@ -228,10 +242,26 @@ def test_demo_starts_after_tools_and_patch_and_stops_when_its_inputs_change(pane
     assert state["stages"]["patch"]["status"] == "done"
 
     run("launch")
-    monkeypatch.setattr("pnp_panel.server.demo_ready", lambda address: False)
+    assert client.post(f"/api/projects/{pid}/demo/publish").status_code == 200
+    # A task the assistant did not solve is a result of the evaluation, not a failure of the step.
+    state = run("evaluate")
+    assert state["stages"]["evaluate"]["status"] == "done" and state["summary"]["evaluate"]["pass_rate"] == 0.5
+    assert [result["passed"] for result in state["summary"]["evaluate"]["results"]] == [True, False]
+    assert state["summary"]["launch"]["url"], "the evaluation leaves the demo running"
+    assert state["summary"]["launch"]["public_url"] == "https://demo.example/"
+    assert state["summary"]["evaluate"]["page"]["passed"]
+    # Three attempts per task: a task is solved only when every attempt solved it.
+    client.post(f"/api/projects/{pid}/stages/evaluate/run?trials=3")
+    results = finish(client, runner, pid)["summary"]["evaluate"]["results"]
+    assert [(result["passed"], result["solved_runs"]) for result in results] == [(True, 3), (False, 0)]
+    assert client.post(f"/api/projects/{pid}/stages/evaluate/run?trials=9").status_code == 400
+    assert state["report"]["assistant"]["tasks"] == 2
+    monkeypatch.setattr("pnp_panel.server.demo_ready", lambda address, assistant_path: False)
     assert client.post(f"/api/projects/{pid}/demo/publish").status_code == 409
     state = client.post(f"/api/projects/{pid}/demo/stop").json()
     assert state["stages"]["launch"]["status"] == "pending" and "launch" not in state["summary"]
+    # Without a running demo there is nothing to evaluate against.
+    assert client.post(f"/api/projects/{pid}/stages/evaluate/run").status_code == 400
 
 
 def test_running_stage_can_be_stopped(panel, monkeypatch):

@@ -49,7 +49,9 @@ def test_confirmation_round_trip_forwards_credentials(package):
 
 def test_health(package):
     client = TestClient(create_app(Settings(package, "http://app.test", ScriptedModel(responses=[]))))
-    assert "show_project_board" in client.get("/health").json()["tools"]
+    health = client.get("/health").json()
+    assert "show_project_board" in health["tools"] and set(health["titles"]) == set(health["tools"])
+    assert all(title and title != name for name, title in health["titles"].items())
 
 
 def identified(package, model, app, **extra):
@@ -138,3 +140,11 @@ def test_trace_records_model_and_tool_calls_without_texts(package, tmp_path):
     summary = summarize(tmp_path / "trace.jsonl")
     assert summary["model_calls"] == 2 and summary["tools"]["show_project_board"] == {
         "calls": 1, "not_completed": 1, "seconds": records[1]["seconds"]}
+
+
+def test_whoami_tells_whose_credentials_reach_the_assistant(package):
+    client = TestClient(create_app(identified(package, ScriptedModel(responses=[]), FakeApp({"id": 7}))))
+    assert client.get("/whoami", headers={"cookie": "alice"}).json() == {"user": "alice"}
+    assert client.get("/whoami").status_code == 401
+    anonymous = TestClient(create_app(Settings(package, "http://app.test", ScriptedModel(responses=[]))))
+    assert anonymous.get("/whoami").json() == {"user": None, "identity": False}

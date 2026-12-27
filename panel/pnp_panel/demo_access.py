@@ -18,10 +18,10 @@ def demo_address(url):
     return address
 
 
-def demo_ready(address):
+def demo_ready(address, assistant_path="/ai"):
     try:
         with closing(HTTPConnection("127.0.0.1", address.port, timeout=1)) as connection:
-            connection.request("GET", "/ai/health")
+            connection.request("GET", f"{assistant_path}/health")
             response = connection.getresponse()
             content_type = response.headers.get_content_type()
             if response.status != 200 or content_type != "application/json":

@@ -1,6 +1,8 @@
 """Shared plumbing of the workflow stages: a model that explores a Git snapshot and returns checked JSON."""
 
+import atexit
 import json
+import os
 import sys
 import time
 
@@ -10,10 +12,35 @@ from discover import TOOLS
 
 
 def strip_fence(text):
+    """The JSON of an answer. A model sometimes wraps it in a fence or writes something before it,
+    another JSON value included; the answer is then the last complete object of the text."""
     text = (text or "").strip()
     if text.startswith("```"):
         text = text.split("\n", 1)[-1].removesuffix("```").strip()
-    return text
+    try:
+        json.loads(text)
+        return text
+    except ValueError:
+        pass
+    decoder, position, last = json.JSONDecoder(), 0, None
+    while (start := text.find("{", position)) != -1:
+        try:
+            _, end = decoder.raw_decode(text, start)
+        except ValueError:
+            position = start + 1
+            continue
+        last, position = text[start:end], end
+    return last if last is not None else text
+
+
+# What the stage spent on the model; printed once at exit for report.py to pick up from the stage log.
+USAGE = {"requests": 0, "input_tokens": 0, "output_tokens": 0}
+
+
+@atexit.register
+def print_usage():
+    if USAGE["requests"]:
+        print(f"Расход модели: {json.dumps(USAGE)}", file=sys.stderr, flush=True)
 
 
 def final_json(text):
@@ -27,9 +54,16 @@ def final_json(text):
 
 def ask(client, model, messages, **options):
     """One model call; a transient failure of the provider is retried."""
+    if os.environ.get("OPENAI_REASONING_EFFORT"):  # low, medium, high: for models that reason before answering
+        options = {"reasoning_effort": os.environ["OPENAI_REASONING_EFFORT"], **options}
     for attempt in range(4):
         try:
-            return client.chat.completions.create(model=model, messages=messages, **options).choices[0].message
+            response = client.chat.completions.create(model=model, messages=messages, **options)
+            usage = getattr(response, "usage", None)  # not every provider reports it
+            USAGE["requests"] += 1
+            USAGE["input_tokens"] += getattr(usage, "prompt_tokens", 0) or 0
+            USAGE["output_tokens"] += getattr(usage, "completion_tokens", 0) or 0
+            return response.choices[0].message
         except (APIConnectionError, APIStatusError) as error:
             status = getattr(error, "status_code", None)
             if attempt == 3 or (status is not None and status < 500 and status != 429):

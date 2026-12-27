@@ -8,3 +8,6 @@
 
 # Local panel project data
 /workspace
+
+# Generated Python bytecode
+__pycache__/

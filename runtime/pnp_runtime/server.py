@@ -26,6 +26,7 @@ from langgraph.checkpoint.memory import InMemorySaver
 from .agent import MAX_MODEL_CALLS, MAX_TOOL_CALLS, build_agent
 from .config import Config, ConfigError, Identity, load_config, load_approved_package
 from .executor import AGENT_HEADERS
+from .tools import signed_in_user
 from .package import Package
 from .trace import TraceWriter
 
@@ -92,20 +93,6 @@ class AuditLog:
         return write
 
 
-def _current_user(identity: Identity, client: httpx.Client) -> str | None:
-    """Ask the application who the forwarded credentials belong to."""
-    reply = client.get(identity.request.split(" ", 1)[1], headers=AGENT_HEADERS)
-    if reply.status_code >= 400:
-        return None
-    value = reply.json()
-    try:
-        for part in identity.field.split("."):
-            value = value[part]
-    except (KeyError, TypeError):
-        return None
-    return str(value) if isinstance(value, (str, int)) and not isinstance(value, bool) else None
-
-
 def create_app(settings: Settings) -> FastAPI:
     store = {"checkpointer": InMemorySaver()}
     audit_log = AuditLog(settings.audit_path)
@@ -138,7 +125,7 @@ def create_app(settings: Settings) -> FastAPI:
         if settings.identity:
             def identify():
                 with app_client(credentials) as client:
-                    return _current_user(settings.identity, client)
+                    return signed_in_user(settings.identity, client)
 
             try:
                 user = await run_in_threadpool(identify)
@@ -166,6 +153,7 @@ def create_app(settings: Settings) -> FastAPI:
                     max_tool_calls=settings.max_tool_calls,
                     audit=audit_log.writer(user=user, thread=public_thread),
                     identity_request=settings.identity.request if settings.identity else None,
+                    user=user,
                 )
                 if settings.trace_path:
                     graph = graph.with_config({"callbacks": [TraceWriter(
@@ -185,9 +173,27 @@ def create_app(settings: Settings) -> FastAPI:
             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
         )
 
+    @app.get("/whoami")
+    def whoami(request: Request):
+        """Whose credentials reach the assistant by this route: a check that the chat acts as the signed-in user."""
+        if not settings.identity:
+            # The application has no request that tells who the user is: there is nothing to compare with.
+            return {"user": None, "identity": False}
+        credentials = {name: request.headers[name] for name in FORWARDED_HEADERS if name in request.headers}
+        try:
+            with app_client(credentials) as client:
+                user = signed_in_user(settings.identity, client)
+        except (httpx.HTTPError, ValueError):
+            return JSONResponse({"error": "the application is unavailable"}, status_code=502)
+        if user is None:
+            return JSONResponse({"error": "sign in to the application first"}, status_code=401)
+        return {"user": user}
+
     @app.get("/health")
     def health():
-        return {"status": "ok", "tools": [op.capability_id for op in settings.package.operations]}
+        return {"status": "ok", "tools": [op.capability_id for op in settings.package.operations],
+                # What the chat shows instead of tool names: the user reads actions, not identifiers.
+                "titles": {op.capability_id: op.title for op in settings.package.operations}}
 
     return app
 

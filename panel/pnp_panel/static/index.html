@@ -33,10 +33,10 @@
   .running .badge { background: #e9effd; color: var(--accent); }
   .failed .badge { background: #fde4e1; color: var(--bad); }
   .status { font-size: 13px; color: var(--muted); margin-left: 8px; font-weight: 400; }
-  .steps { display: flex; gap: 4px; margin: 14px 0 18px; padding: 0; list-style: none; }
-  .steps li { flex: 1; min-width: 0; padding: 8px 10px; border-radius: 8px; background: #fff; border: 1px solid var(--line);
+  .steps { display: grid; grid-template-columns: repeat(auto-fit, minmax(112px, 1fr)); gap: 4px; margin: 14px 0 18px; padding: 0; list-style: none; }
+  .steps li { min-width: 0; padding: 8px; border-radius: 8px; background: #fff; border: 1px solid var(--line);
               font-size: 12px; color: var(--muted); cursor: pointer; border-top: 3px solid #e4e7ec; }
-  .steps li b { display: block; color: #1d2433; font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .steps li b { display: block; color: #1d2433; font-size: 12px; white-space: nowrap; }
   .steps li.done { border-top-color: var(--ok); }
   .steps li.running { border-top-color: var(--accent); }
   .steps li.failed { border-top-color: var(--bad); }
@@ -111,9 +111,9 @@
 <script>
 const TITLES = {source: 'Код приложения', survey: 'Разведка: действия API', propose: 'Предложения для ассистента',
                 approve: 'Одобрение', generate: 'Инструменты и конфигурация', patch: 'Патч для приложения',
-                launch: 'Запуск демо'};
+                launch: 'Запуск демо', evaluate: 'Оценка ассистента'};
 const SHORT = {source: 'Код', survey: 'Разведка', propose: 'Предложения', approve: 'Одобрение', generate: 'Инструменты',
-               patch: 'Патч', launch: 'Демо'};
+               patch: 'Патч', launch: 'Демо', evaluate: 'Оценка'};
 const STATUS = {pending: 'не начат', running: 'выполняется…', done: 'готово', failed: 'ошибка'};
 let current = location.hash.slice(1) || null;   // id of the open project, kept in the address
 let listed = '';         // signature of the drawn project list
@@ -219,7 +219,7 @@ function stepper(project, next) {
     const status = project.stages[key].status;
     return el('li', {className: `${status}${key === next ? ' next' : ''}`,
       onclick: () => { opened[key] = true; shown = ''; refresh().then(() => document.getElementById(`stage-${key}`)?.scrollIntoView({behavior: 'smooth'})); }},
-      el('b', {textContent: `${index + 1}. ${SHORT[key]}`}), key === next && status !== 'running' ? 'ваш ход' : STATUS[status]);
+      el('b', {textContent: `${index + 1} ${SHORT[key]}`}), key === next && status !== 'running' ? 'ваш ход' : STATUS[status]);
   }));
 }
 
@@ -346,7 +346,9 @@ function launchBody(project, busy) {
   return [
     launch.ready && url ? el('p', {}, el('a', {href: url, target: '_blank', rel: 'noopener',
       textContent: launch.public_url ? 'Открыть демо по внешней ссылке' : 'Открыть локальное демо'})) : null,
-    !launch.ready ? el('p', {className: 'muted', textContent: 'Демо сейчас не отвечает.'}) : null,
+    launch.alive === false && !launch.ready
+      ? el('p', {className: 'error', textContent: 'Контейнер демо не отвечает. Запустите демо заново.'})
+      : !launch.ready ? el('p', {className: 'muted', textContent: 'Ассистент в демо сейчас не отвечает.'}) : null,
     launch.attempts > 1 ? el('details', {}, el('summary', {textContent: `Запустилось с ${launch.attempts}-й попытки: что исправлено`}),
       launch.repairs.map((repair) => el('pre', {textContent: `Попытка ${repair.attempt}, этап ${repair.stage}:\n${repair.logs}`}))) : null,
     launch.notes.length ? el('ul', {}, launch.notes.map((note) => el('li', {className: 'muted', textContent: note}))) : null,
@@ -357,7 +359,7 @@ function launchBody(project, busy) {
 async function draw(project) {
   const stages = project.stages, busy = Object.values(stages).some((record) => record.status === 'running');
   const done = (stage) => stages[stage].status === 'done';
-  const body = {source: [el('p', {className: 'muted', textContent: project.source})], survey: [], propose: [], approve: [], generate: [], patch: [], launch: []};
+  const body = {source: [el('p', {className: 'muted', textContent: project.source})], survey: [], propose: [], approve: [], generate: [], patch: [], launch: [], evaluate: []};
   for (const stage of Object.keys(body)) if (stages[stage].status === 'running') {
     const cancel = el('button', {className: 'link', textContent: 'Остановить этап'});
     cancel.onclick = () => act(cancel, () => api(`/api/projects/${project.id}/cancel`, {method: 'POST'}));
@@ -387,6 +389,15 @@ async function draw(project) {
   if (done('launch') && project.summary.launch) body.launch.push(...launchBody(project, busy));
   else body.launch.push(el('div', {className: 'row'}, runButton(project, 'launch', 'Запустить демо', done('generate') && done('patch') && !busy)));
 
+  body.evaluate.push(el('p', {textContent: 'Модель пишет по задаче на каждую разрешённую возможность: просьба пользователя, нужные данные и состояние приложения, по которому видно, что просьба выполнена. Каждая задача сначала проверяется на запущенном демо, потом её решает ассистент.'}));
+  const running = done('launch') && project.summary.launch;
+  const thrice = el('button', {className: 'secondary', textContent: 'Три попытки на задачу', disabled: !running || busy,
+                               title: 'Показывает, решает ли ассистент задачу стабильно, а не один раз'});
+  thrice.onclick = () => act(thrice, () => api(`/api/projects/${project.id}/stages/evaluate/run?trials=3`, {method: 'POST'}));
+  body.evaluate.push(el('div', {className: 'row'}, runButton(project, 'evaluate', done('evaluate') ? 'Оценить заново' : 'Оценить ассистента', running && !busy), thrice,
+    running ? null : el('span', {className: 'muted', textContent: 'Нужно запущенное демо.'})));
+  if (project.summary.evaluate) body.evaluate.push(...evaluateBody(project));
+
   const remove = el('button', {className: 'link', textContent: 'Удалить приложение'});
   remove.onclick = () => { if (confirm(`Удалить «${project.name}» и все его результаты?`)) act(remove, async () => {
     await api(`/api/projects/${project.id}`, {method: 'DELETE'}); current = null;
@@ -399,15 +410,81 @@ async function draw(project) {
     approve: summary.approve && `разрешено: ${summary.approve.approved}`,
     generate: summary.generate && `инструментов: ${summary.generate.tools}`,
     patch: summary.patch && `файлов в патче: ${summary.patch.files}`,
-    launch: summary.launch && summary.launch.public_url,
+    launch: summary.launch && (summary.launch.ready ? (summary.launch.public_url || 'демо запущено') : 'демо не отвечает'),
+    evaluate: summary.evaluate && `решено задач: ${solved(summary.evaluate)} из ${summary.evaluate.tasks}`,
   };
   // The step the developer should act on: the first one that is not done and can be started.
-  const order = ['source', 'survey', 'propose', 'approve', 'generate', 'patch', 'launch'];
+  const order = ['source', 'survey', 'propose', 'approve', 'generate', 'patch', 'launch', 'evaluate'];
   const next = order.find((stage) => !done(stage)) || null;
   document.getElementById('main').replaceChildren(
     el('div', {className: 'row'}, el('h2', {textContent: project.name, style: 'margin:0;font-size:20px'}), remove),
     stepper(project, next),
-    ...order.map((stage, index) => stageCard(index + 1, stage, stages[stage], body[stage], brief[stage], stage === next, project.server_time)));
+    ...order.map((stage, index) => stageCard(index + 1, stage, stages[stage], body[stage], brief[stage], stage === next, project.server_time)),
+    qualityCard(project.report));
+}
+
+// How much of the application reached the assistant and what it cost: integration/report.py.
+function qualityCard(report) {
+  if (!report || report.funnel.length < 2) return '';
+  const names = {found: 'Найдено в коде', described: 'Описано в обзоре', offered: 'Предложено разработчику',
+                 approved: 'Одобрено', compiled: 'Собрано в инструменты'};
+  const rows = report.funnel.map((step) => el('tr', {},
+    el('td', {textContent: names[step.step]}),
+    el('td', {textContent: step.count}),
+    el('td', {textContent: step.kept == null ? '' : `${Math.round(step.kept * 100)}%`}),
+    el('td', {className: 'muted', textContent: (step.lost || []).join(', ')})));
+  const total = report.cost.total;
+  const facts = [
+    report.patch && `Патч: файлов ${report.patch.files}, строк +${report.patch.added} −${report.patch.removed}.`,
+    report.launch && (report.launch.started
+      ? `Демо поднялось с попытки ${report.launch.attempts} за ${duration(report.launch.seconds)}.`
+      : `Демо не поднялось: ${report.launch.error}`),
+    total.seconds && `Этапы заняли ${duration(total.seconds)}` + (total.requests
+      ? `, запросов к модели ${total.requests}, токенов ${total.input_tokens + total.output_tokens}.` : '.'),
+    report.declared && report.declared.declared ? `Сверка без модели: простым поиском в коде найдено объявлений маршрутов ${report.declared.declared}, из них в обзоре описано ${report.declared.described}`
+      + (report.declared.missed.length ? `. Не описаны: ${report.declared.missed.join(', ')}.` : '.') : null,
+    report.independent ? `Сверка с OpenAPI самого приложения: описано ${report.independent.described} из ${report.independent.published} запросов`
+      + (report.independent.missed.length ? `. Не описаны: ${report.independent.missed.join(', ')}.` : '.') : null,
+  ].filter(Boolean);
+  return el('div', {className: 'card'},
+    el('h3', {textContent: 'Метрики прогона', style: 'margin:0 0 4px;font-size:15px'}),
+    el('p', {className: 'muted', textContent: 'Сколько запросов приложения дошло до ассистента на каждом шаге и что отсеялось.'}),
+    el('div', {className: 'scroll'}, el('table', {}, el('tr', {}, el('th', {textContent: 'Шаг'}), el('th', {textContent: 'Запросов'}),
+      el('th', {textContent: 'От предыдущего'}), el('th', {textContent: 'Отсеяно на этом шаге'})), rows)),
+    facts.map((text) => el('p', {className: 'muted', textContent: text})));
+}
+
+const solved = (evaluation) => evaluation.results.filter((result) => result.passed).length;
+
+function evaluateBody(project) {
+  const evaluation = project.summary.evaluate;
+  const trials = evaluation.trials_per_task;
+  const page = evaluation.page;
+  return [
+    el('p', {}, el('b', {textContent: `Решено ${solved(evaluation)} из ${evaluation.tasks} задач`}),
+      trials > 1 ? ` во всех ${trials} попытках; попыток решено ${Math.round(evaluation.pass_rate * 100)}%` : ` (${Math.round(evaluation.pass_rate * 100)}%)`,
+      `, в среднем ${evaluation.avg_seconds} с на попытку. `,
+      el('a', {href: `/api/projects/${project.id}/files/evals.yaml`, textContent: 'Задачи'}), ' · ',
+      el('a', {href: `/api/projects/${project.id}/files/eval-report.json`, textContent: 'полный отчёт'})),
+    page ? el('p', {className: page.passed ? 'muted' : 'error', textContent: page.passed && page.verified === false
+      ? 'Чат на странице отвечает по адресу, по которому к нему обращается страница. Кто вошёл, проверить нечем: у приложения нет запроса, который сообщает текущего пользователя.'
+      : page.passed
+      ? 'Чат на странице действует от имени вошедшего пользователя: проверено через адрес, по которому к ассистенту обращается страница.'
+      : `Чат на странице не узнаёт вошедшего пользователя (${page.detail}). Учётные данные не доходят до ассистента: проверьте путь cookie и заголовки в патче.`}) : null,
+    el('div', {className: 'scroll'}, el('table', {}, el('tr', {}, el('th', {textContent: 'Задача'}), el('th', {textContent: 'Итог'}),
+      el('th', {textContent: 'Вызванные инструменты'}), el('th', {textContent: 'Что не сошлось'})),
+      evaluation.results.map((result) => el('tr', {},
+        el('td', {textContent: result.task}),
+        el('td', {textContent: (result.passed ? 'решена' : 'не решена') + (trials > 1 ? ` (${result.solved_runs} из ${trials})` : ''),
+                  style: `color:${result.passed ? 'var(--ok)' : 'var(--bad)'}`}),
+        el('td', {className: 'muted', textContent: result.tools.join(', ')}),
+        el('td', {className: 'muted'}, result.review ? el('b', {textContent: ({task: 'Ошибка в задаче. ', assistant: 'Ошибка ассистента. ',
+          application: 'Ошибка приложения. '})[result.review.cause]}) : null, result.review ? result.review.explanation + ' ' : '', result.failures.join('; ')))))),
+  ];
+}
+
+function duration(seconds) {
+  return seconds < 90 ? `${seconds} с` : `${Math.round(seconds / 60)} мин`;
 }
 
 async function refresh() {

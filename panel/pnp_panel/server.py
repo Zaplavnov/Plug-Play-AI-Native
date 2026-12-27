@@ -4,9 +4,12 @@
 """
 
 import argparse
+import importlib.util
 import os
+import socket
 from pathlib import Path
 from threading import Lock
+from urllib.parse import urlsplit
 
 import yaml
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
@@ -15,7 +18,12 @@ from pydantic import BaseModel
 
 from .demo_access import DemoAccessError, demo_address, demo_ready, public_url
 from .projects import STAGES, Project, ProjectError, Projects, check_git_url, name_from_url, now, unpack_archive
-from .stages import Runner, save_approval
+from .stages import INTEGRATION, Runner, save_approval
+
+# The quality report is a script of the integration project that needs nothing but its own file.
+_spec = importlib.util.spec_from_file_location("pnp_report", INTEGRATION / "report.py")
+quality = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(quality)
 
 STATIC = Path(__file__).parent / "static"
 MAX_UPLOAD_BYTES = 100 * 1024 * 1024
@@ -24,6 +32,12 @@ MAX_UPLOAD_BYTES = 100 * 1024 * 1024
 class Decisions(BaseModel):
     # Capability id -> {"approved": bool, "confirmation": "none" | "required"}.
     capabilities: dict[str, dict]
+
+
+def listens(port: int) -> bool:
+    with socket.socket() as probe:
+        probe.settimeout(0.3)
+        return probe.connect_ex(("127.0.0.1", port)) == 0
 
 
 def overview(project: Project) -> dict:
@@ -46,7 +60,28 @@ def overview(project: Project) -> dict:
     if project.file("demo/launch.json").exists():
         launch = project.read_json("demo/launch.json")
         summary["launch"] = {key: launch[key] for key in ("url", "attempts", "notes", "repairs")}
-    return {**state, "summary": summary, "server_time": now()}
+        summary["launch"]["assistant_path"] = urlsplit(launch.get("assistant_url") or "/ai").path
+        # The demo may have stopped since: Docker restarted, or the application ran out of memory.
+        summary["launch"]["alive"] = listens(urlsplit(launch["url"]).port)
+    if project.file("eval-report.json").exists():
+        evaluation = project.read_json("eval-report.json")
+        review = project.read_json("eval-review.json") if project.file("eval-review.json").exists() else {}
+        summary["evaluate"] = {
+            **{key: evaluation["summary"][key] for key in ("tasks", "trials_per_task", "pass_rate", "pass_k", "avg_seconds")},
+            # A task counts as solved when every attempt solved it; what went wrong comes from the first that did not.
+            "results": [{"task": task, "passed": all(run["passed"] for run in runs),
+                         "solved_runs": sum(run["passed"] for run in runs),
+                         "failures": next((run["failures"] for run in runs if not run["passed"]), []),
+                         "tools": runs[0]["tools"], "review": review.get(task)} for task, runs in evaluation["results"].items()],
+            "page": evaluation.get("page"),
+        }
+    try:
+        report = quality.report(project.root)
+        for step in report["funnel"]:
+            del step["requests"]  # the page shows counts and what was lost, not the full lists
+    except (OSError, ValueError, KeyError, TypeError):
+        report = None  # a stage is writing its file right now; the next poll will read it whole
+    return {**state, "summary": summary, "report": report, "server_time": now()}
 
 
 def create_app(workspace: Path, runner: Runner | None = None) -> FastAPI:
@@ -62,7 +97,7 @@ def create_app(workspace: Path, runner: Runner | None = None) -> FastAPI:
             launch.update(ready=False, public_url=None)
             try:
                 address = demo_address(launch["url"])
-                launch["ready"] = demo_ready(address)
+                launch["ready"] = demo_ready(address, launch["assistant_path"])
                 if launch["ready"]:
                     launch["public_url"] = public_url(project.id, address)
             except DemoAccessError:
@@ -149,7 +184,7 @@ def create_app(workspace: Path, runner: Runner | None = None) -> FastAPI:
                 raise HTTPException(409, "Дождитесь запуска демо.")
             try:
                 address = demo_address(demo["url"])
-                if not demo_ready(address):
+                if not demo_ready(address, demo["assistant_path"]):
                     raise HTTPException(409, "Приложение сейчас недоступно. Запустите демо снова.")
                 url = public_url(project.id, address, publish=True)
             except DemoAccessError as error:
@@ -159,18 +194,22 @@ def create_app(workspace: Path, runner: Runner | None = None) -> FastAPI:
             return {"url": url}
 
     @app.post("/api/projects/{project_id}/stages/{stage}/run", status_code=202)
-    def run_stage(project_id: str, stage: str):
+    def run_stage(project_id: str, stage: str, trials: int = 1):
         project = find(project_id)
         # What a stage is built on. The patch needs only the code; the demo needs the tools and the patch.
         needs = {"survey": ["source"], "propose": ["survey"], "generate": ["approve"], "patch": ["source"],
-                 "launch": ["generate", "patch"]}
+                 "launch": ["generate", "patch"], "evaluate": ["launch"]}
         if stage not in needs:
             raise HTTPException(404, "Такого этапа нет.")
-        stages = project.state["stages"]
-        if any(stages[name]["status"] != "done" for name in needs[stage]):
-            raise HTTPException(400, "Сначала завершите предыдущие этапы.")
         with demo_lock:
-            guarded(lambda: runner.start(project, stage))
+            stages = project.state["stages"]
+            if any(stages[name]["status"] != "done" for name in needs[stage]):
+                raise HTTPException(400, "Сначала завершите предыдущие этапы.")
+            if stage == "evaluate" and not project.file("demo/launch.json").exists():
+                raise HTTPException(400, "Оценка идёт на запущенном демо: запустите его на предыдущем шаге.")
+            if not 1 <= trials <= 5:
+                raise HTTPException(400, "Попыток на задачу может быть от одной до пяти.")
+            guarded(lambda: runner.start(project, stage, **({"trials": trials} if stage == "evaluate" else {})))
         return overview(project)
 
     @app.post("/api/projects/{project_id}/cancel")
@@ -258,7 +297,7 @@ def create_app(workspace: Path, runner: Runner | None = None) -> FastAPI:
     def download(project_id: str, name: str):
         project = find(project_id)
         if name not in {"survey.json", "catalog.json", "approval.yaml", "package.approved.json", "pnp.yaml",
-                        "assistant.patch"} or not project.file(name).exists():
+                        "assistant.patch", "evals.yaml", "eval-report.json"} or not project.file(name).exists():
             raise HTTPException(404, "Файла нет.")
         return FileResponse(project.file(name), filename=name)
 

@@ -5,6 +5,7 @@ import {
   ErrorPrimitive,
   MessagePrimitive,
   ThreadPrimitive,
+  useAuiState,
 } from "@assistant-ui/react";
 import {
   useAgUiInterrupts,
@@ -12,7 +13,7 @@ import {
   useAgUiSubmitInterruptResponses,
 } from "@assistant-ui/react-ag-ui";
 import type { AgUiInterrupt } from "@assistant-ui/react-ag-ui";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { createContext, useContext, useEffect, useMemo, useRef, useState } from "react";
 import styles from "./styles.css?inline";
 
 export type AssistantWidgetProps = {
@@ -78,9 +79,43 @@ function TextPart({ text }: { text: string }) {
   return text ? <div className="pnp-text">{inline(text)}</div> : null;
 }
 
+/** Names of the assistant's actions in the user's words, as the runtime reports them. */
+const Titles = createContext<Record<string, string>>({});
+
+function useTitles(endpoint: string, headers?: Record<string, string>) {
+  const [titles, setTitles] = useState<Record<string, string>>({});
+  useEffect(() => {
+    let current = true;
+    fetch(endpoint.replace(/\/agent\/?$/, "/health"), { headers })
+      .then((reply) => (reply.ok ? reply.json() : {}))
+      .then((health: { titles?: Record<string, string> }) => current && setTitles(health.titles ?? {}))
+      .catch(() => undefined);
+    return () => {
+      current = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [endpoint]);
+  return titles;
+}
+
 function ToolPart({ toolCallId, toolName, result }: { toolCallId: string; toolName: string; result?: unknown }) {
+  const title = useContext(Titles)[toolName] ?? (toolName === "current_user" ? "Проверяю, кто вы" : "Действие в приложении");
   useEffect(() => reportChange(toolCallId, toolName, result), [toolCallId, toolName, result]);
-  return <div className="pnp-tool">{result === undefined ? "⏳" : "✓"} {toolName}</div>;
+  const running = useAuiState((state) => state.thread.isRunning);
+  const paused = useAgUiInterrupts().length > 0;
+  // A call paused for consent comes again after the answer; the first copy never gets a result.
+  if (result === undefined && !running && !paused) return null;
+  return <div className="pnp-tool">{result === undefined ? "⏳" : "✓"} {title}</div>;
+}
+
+function Arguments({ args }: { args: [string, unknown][] }) {
+  return (
+    <ul className="pnp-confirm-args">
+      {args.map(([name, value]) => (
+        <li key={name}>{name}: {String(value)}</li>
+      ))}
+    </ul>
+  );
 }
 
 function UserMessage() {
@@ -130,11 +165,13 @@ function Confirmations() {
       {interrupts.flatMap(actionRequests).map((request, index) => (
         <div key={index}>
           <div className="pnp-confirm-title">{request.description ?? request.name}</div>
-          <ul className="pnp-confirm-args">
-            {Object.entries(request.args).map(([name, value]) => (
-              <li key={name}>{name}: {String(value)}</li>
-            ))}
-          </ul>
+          {/* What it is about is said by the assistant in the message above; the exact values are one click away. */}
+          {Object.keys(request.args).length > 0 && (
+            <details className="pnp-confirm-more">
+              <summary>Подробности</summary>
+              <Arguments args={Object.entries(request.args)} />
+            </details>
+          )}
         </div>
       ))}
       <div className="pnp-confirm-actions">
@@ -194,6 +231,7 @@ export function AssistantWidget({
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const agent = useMemo(() => new HttpAgent({ url: endpoint, headers }), [endpoint, headersKey]);
   const runtime = useAgUiRuntime({ agent, joinAdjacentAssistantMessages: true });
+  const titles = useTitles(endpoint, headers);
 
   // A modal dialog of the application (MUI, Radix and others) pulls focus back into itself when it sees
   // focus land outside. The chat is not part of the dialog, so keep its focus events to itself.
@@ -207,6 +245,7 @@ export function AssistantWidget({
 
   return (
     <AssistantRuntimeProvider runtime={runtime}>
+      <Titles.Provider value={titles}>
       <div className="pnp-root" ref={root}>
         {open && (
           <section className="pnp-panel" aria-label={title}>
@@ -221,6 +260,7 @@ export function AssistantWidget({
           💬
         </button>
       </div>
+      </Titles.Provider>
     </AssistantRuntimeProvider>
   );
 }

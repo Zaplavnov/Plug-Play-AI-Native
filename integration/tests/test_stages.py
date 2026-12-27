@@ -11,7 +11,8 @@ import pytest
 sys.path.insert(0, str(Path(__file__).parents[1]))
 
 from discover import Snapshot  # noqa: E402
-from generate import generate, runtime_config  # noqa: E402
+from generate import check_usage, generate, runtime_config  # noqa: E402
+from manifest import Operations  # noqa: E402
 from propose import propose  # noqa: E402
 from survey import survey  # noqa: E402
 
@@ -216,6 +217,7 @@ def test_survey_accepts_routes_of_a_mounted_router(tmp_path):
 def test_generation_rejects_an_update_that_sends_nothing_and_allows_clearing(surveyed):
     patch = {**action("update_task", "PATCH", "/api/tasks/:id", "write")}
     patch["evidence"][0]["excerpt"] = "app.patch('/api/tasks/:id')"
+    patch["parameters"] = [TASK_ID, {**TASK_ID, "name": "note", "location": "body", "type": "string", "required": False}]
     surveyed["actions"].append(patch)
     clear = {"id": "clear_task_note", "title": "Очистить заметку", "kind": "atomic", "uses": ["update_task"],
              "inputs": [{"name": "task_id", "type": "integer", "description": "Задача.", "required": True}],
@@ -232,6 +234,11 @@ def test_generation_rejects_an_update_that_sends_nothing_and_allows_clearing(sur
     assert "must send a body" in client.requests[1][-1]["content"]
     assert published.steps[0].body["note"].value is None
 
+    # A route without body fields, such as PATCH /tasks/:id/complete, is called with no body.
+    bodiless = {"capability_id": "x", "inputs": {"task_id": {"type": "integer", "description": "Задача."}}, "steps": [{**step("go", "PATCH", "/api/tasks/:id/complete")}]}
+    check_usage(Operations.model_validate({"operations": [bodiless]}).operations[0],
+                {"bindings": [{"method": "PATCH", "path": "/api/tasks/:id/complete", "inputs": "Параметры: id (path, integer)"}]})
+
 
 def test_proposals_name_the_who_am_i_request_and_the_config_carries_it(surveyed):
     me = {**action("get_me", "GET", "/api/me", "read"), "parameters": []}
@@ -242,6 +249,61 @@ def test_proposals_name_the_who_am_i_request_and_the_config_carries_it(surveyed)
     client = Script(wrong, right)
     catalog = propose(client, "m", surveyed)
     assert "GET action without parameters" in client.requests[1][-1]["content"]
-    assert catalog["app"]["identity"] == {"request": "GET /api/me", "field": "user.id"}
+    assert catalog["app"]["identity"] == {"request": "GET /api/me", "field": "user.id", "returns": me["returns"]}
     config = runtime_config(catalog, base_url="http://app", package="package.approved.json", model="m")
     assert 'identity:\n    request: "GET /api/me"\n    field: "user.id"' in config
+
+
+def test_the_users_own_record_is_addressed_by_current_user_not_by_a_made_up_constant():
+    """Found on the Real World App: "/users/:userId" for "my profile" was compiled with the constant "current_user.id"."""
+    mine = {"capability_id": "x", "inputs": {"name": {"type": "string", "description": "Имя."}},
+            "steps": [{**step("go", "PATCH", "/api/users/:id"), "body": {"name": {"kind": "input", "name": "name"}}}]}
+    binding = {"bindings": [{"method": "PATCH", "path": "/api/users/:id", "inputs": "Параметры: id (path, string), name (body, string)"}]}
+
+    def compiled(value):
+        mine["steps"][0]["path_params"] = {"id": value}
+        return Operations.model_validate({"operations": [mine]}).operations[0]
+
+    with pytest.raises(ValueError, match="current_user"):
+        check_usage(compiled({"kind": "constant", "value": "current_user.id"}), binding)
+    check_usage(compiled({"kind": "current_user"}), binding)
+
+
+def test_an_input_for_the_users_own_identifier_gives_way_to_current_user(surveyed):
+    """Found on the Real World App: the catalog asked for user_id, the operation took it from current_user, and
+    the check of inputs sent the model in circles."""
+    catalog = propose(Script({"capabilities": [SCENARIO], "coverage_notes": [], "current_user": None}), "m", surveyed)
+    own = operation({})
+    for item in own["operations"][0]["steps"]:
+        item["path_params"] = {"id": {"kind": "current_user"}}
+    assert generate(Script(own), "m", catalog, workers=1).operations[0].input_schema["properties"] == {}
+    with pytest.raises(ValueError, match="must be exactly"):  # without current_user a dropped input is still an error
+        missing = operation({})
+        for item in missing["operations"][0]["steps"]:
+            item["path_params"] = {"id": {"kind": "constant", "value": 7}}
+        generate(Script(*[missing] * 12), "m", catalog, workers=1)
+
+
+def test_an_input_that_no_request_can_take_is_sent_back(surveyed):
+    """Found on a recipe application: "search by title" over GET /recipe without parameters declared two
+    inputs, and the generator could neither send nor drop them."""
+    listing = {**action("list_tasks", "GET", "/api/tasks", "read"), "parameters": []}
+    listing["evidence"][0]["excerpt"] = "app.get('/api/tasks')"
+    surveyed["actions"].append(listing)
+    search = {"id": "search_tasks", "title": "Найти задачи по названию", "kind": "atomic", "uses": ["list_tasks"],
+              "inputs": [{"name": "title_query", "type": "string", "description": "Фрагмент названия.", "required": False}],
+              "behavior": "Читает все задачи и отбирает по названию.", "value": "Поиск.", "uncertainty": []}
+    client = Script({"capabilities": [search], "coverage_notes": [], "current_user": None},
+                    {"capabilities": [{**search, "inputs": []}], "coverage_notes": [], "current_user": None})
+    assert propose(client, "m", surveyed)["capabilities"][0]["inputs"] == []
+    assert "an input exists only to fill a parameter" in client.requests[1][-1]["content"]
+
+
+def test_the_answer_is_found_after_whatever_the_model_wrote_before_it():
+    """Found on the Real World App: a reply began with a copy of a file fragment as JSON, the answer came after it,
+    and the survey of 34 routes was lost on the last allowed request."""
+    from llm import strip_fence
+
+    assert strip_fence('{"text":"enum Status {}"}\n{"actions": [{"id": "a"}]}') == '{"actions": [{"id": "a"}]}'
+    assert strip_fence('Вот ответ:\n```json\n{"a": {"b": 1}}\n```') == '{"a": {"b": 1}}'
+    assert strip_fence('{"a": 1}') == '{"a": 1}' and strip_fence("не JSON") == "не JSON"

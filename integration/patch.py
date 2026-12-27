@@ -10,6 +10,7 @@ import argparse
 import difflib
 import json
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -37,6 +38,12 @@ class Edit(Record):
     why: str = Field(min_length=1)
 
 
+class NewFile(Record):
+    path: str = Field(pattern=r"^[\w@.-]+(/[\w@.-]+)*$")
+    content: str = Field(min_length=1)
+    why: str = Field(min_length=1)
+
+
 class Dependency(Record):
     # Directory of the package.json that gets the dependency.
     directory: str
@@ -47,7 +54,9 @@ class Dependency(Record):
 class Plan(Record):
     # Directory of the package.json of the React application ("." for the repository root).
     frontend: str
-    edits: list[Edit] = Field(min_length=2, max_length=8)
+    edits: list[Edit] = Field(min_length=1, max_length=8)
+    # A file the framework reads by convention and the application does not have yet; empty otherwise.
+    files: list[NewFile] = Field(default=[], max_length=2)
     # Packages that have to be installed besides the widget; empty when what is installed is enough.
     dependencies: list[Dependency] = Field(max_length=3)
     # What the developer should know: how the proxy is reached in development and in production.
@@ -83,17 +92,31 @@ Two things have to be added:
    The request path must reach the runtime without the /ai prefix (/ai/agent -> /agent), the response is a
    stream and must not be buffered. Put the proxy where the application already forwards or serves its
    API for the browser: the development server configuration (for example the Vite `server.proxy`) and,
-   when the application's own server serves the built UI, that server too, but only with a ready proxy
+   when the application's own server serves the built UI, that server too. When the framework takes the
+   proxy of its development server from a file with a fixed name that the application does not have yet,
+   create that file in `files`; this is the only reason to create a file. Everywhere else change existing
+   files, but only with a ready proxy
    plugin or middleware of its framework: one that is installed, or one small package you name in
    `dependencies`. Never write a proxy by hand and never edit dependency manifests (package.json,
    requirements.txt, pyproject.toml, lock files). If the production server has no ready proxy, leave it
    alone and say in `notes` that production needs a reverse-proxy rule for /ai in front of the application.
+   A session cookie that the server sets with a `path` other than "/" (for example path: "/api") is sent by
+   the browser only under that path, so /ai would arrive without it. Find where the cookie is set; when it
+   has such a path, use "<cookie path>/pnp-ai" instead of /ai everywhere: endpoint="/api/pnp-ai/agent" and
+   a proxy of /api/pnp-ai that strips that prefix. Register it BEFORE the application's own rule for the
+   cookie path (in a Vite `server.proxy` object the first matching key wins).
 Use only identifiers that exist in the file you edit: read the whole component before you add to it.
 Read the files before you edit them. Each edit replaces `find`, a fragment that occurs exactly once in the
 file, with `replace`; keep `find` short (a few lines) and copy it from the file character for character.
 Do not reformat, rename or fix anything else. Use Russian for `why` and `notes`.
 Return one JSON object with no prose. Schema:
 """
+
+
+def proxy_prefix(text):
+    """The path prefix the widget talks to, read from its `endpoint`: /ai, or /api/pnp-ai under a cookie path."""
+    found = re.search(r"""endpoint=["'{`]+((?:/[\w.-]+)*/(?:pnp-)?ai)/agent\b""", text)
+    return found.group(1) if found else None
 
 
 def text_of(snapshot, path):
@@ -122,6 +145,12 @@ def apply_plan(snapshot, plan):
                 "read the file and copy the fragment exactly"
             )
         changed[edit.path] = (old, current.replace(edit.find, edit.replace))
+    for file in plan.files:
+        if file.path in snapshot.files:
+            raise ValueError(f"file {file.path} exists: change it with an edit")
+        if Path(file.path).name in MANIFESTS or Path(file.path).name.startswith("requirements"):
+            raise ValueError(f"do not create {file.path}; name packages in dependencies")
+        changed[file.path] = ("", file.content if file.content.endswith("\n") else file.content + "\n")
     added = "\n".join(
         line[1:] for old, new in changed.values()
         for line in difflib.ndiff(old.splitlines(), new.splitlines()) if line.startswith("+ ")
@@ -130,10 +159,11 @@ def apply_plan(snapshot, plan):
         line[2:] for old, new in changed.values()
         for line in difflib.ndiff(old.splitlines(), new.splitlines()) if line.startswith("- ") and line[2:].strip()
     ]
-    if "pnp-ai-react" not in added or "<AssistantWidget" not in added or ENDPOINT not in added:
+    prefix = proxy_prefix(added)
+    if "pnp-ai-react" not in added or "<AssistantWidget" not in added or not prefix:
         raise ValueError(f"the widget is not added: import it from pnp-ai-react and render it with endpoint {ENDPOINT}")
-    if RUNTIME_VARIABLE not in added or "/ai" not in added.replace(ENDPOINT, ""):
-        raise ValueError(f"the proxy is not added: forward /ai to the address in {RUNTIME_VARIABLE}")
+    if RUNTIME_VARIABLE not in added or prefix not in re.sub(r"endpoint=\S+", "", added):
+        raise ValueError(f"the proxy is not added: forward {prefix} to the address in {RUNTIME_VARIABLE}")
     if len(removed) > 6:
         raise ValueError(f"the patch removes or rewrites {len(removed)} lines; only add what is needed")
     if added.count("\n") + 1 > MAX_ADDED_LINES:
@@ -151,9 +181,9 @@ def apply_plan(snapshot, plan):
 def unified(changed):
     parts = []
     for path, (old, new) in sorted(changed.items()):
-        parts.append(f"diff --git a/{path} b/{path}\n")
+        parts.append(f"diff --git a/{path} b/{path}\n" + ("" if old else "new file mode 100644\n"))
         parts += difflib.unified_diff(
-            old.splitlines(keepends=True), new.splitlines(keepends=True), f"a/{path}", f"b/{path}"
+            old.splitlines(keepends=True), new.splitlines(keepends=True), f"a/{path}" if old else "/dev/null", f"b/{path}"
         )
         if not parts[-1].endswith("\n"):
             parts.append("\n\\ No newline at end of file\n")
@@ -208,6 +238,10 @@ def main():
         with OpenAI(timeout=600, max_retries=1) as client:
             plan, changed = plan_patch(client, args.model, snapshot, hint=args.hint)
         args.output.write_text(unified(changed), encoding="utf-8")
+        # What the patch needs besides itself, for the launch stage and for the developer.
+        Path(f"{args.output}.json").write_text(json.dumps(
+            {"frontend": plan.frontend, "dependencies": [item.model_dump() for item in plan.dependencies],
+             "notes": plan.notes}, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         # The patch must apply to the commit it was planned for.
         subprocess.run(
             ["git", "-C", str(repo), "apply", "--check", "--cached", str(args.output.resolve())],

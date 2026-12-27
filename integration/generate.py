@@ -9,6 +9,7 @@ approved policy to the result (pnp-approve package).
 
 import argparse
 import json
+import re
 import os
 import sys
 from concurrent.futures import ThreadPoolExecutor
@@ -37,17 +38,31 @@ required inputs. A value is {"kind":"input","name":...}, {"kind":"constant","val
 {"kind":"append_unique","source":<response_field>,"item":<input or constant>} to add one item to a list
 read earlier. Guard a write with only_if_all_true when the behavior requires that every item of an
 earlier response's array has a true boolean field: source is that array, field the boolean property.
-To clear a field send {"kind":"constant","value":null}. PATCH and PUT always carry a body.
+When a request addresses the signed-in user's own record (a route such as /users/:userId for "my
+profile", or a field that must hold the user's own id), use {"kind":"current_user"}: the runtime puts
+there the identifier the application reports for the user. When the request needs another plain field
+of the user (a route with the user's login, for example), add "field": the dotted path of that field
+in the response of the request named in `current_user` of the message. Never write the user's own
+identifier or login as a constant or an input.
+To clear a field send {"kind":"constant","value":null}. PATCH and PUT carry a body whenever the
+binding lists body fields; a route without body fields is called with body null.
 Return a JSON object following this schema, with no prose or Markdown:
 """
 
 
-def check_usage(operation):
+def check_usage(operation, capability):
     """What the schema cannot express: every input feeds a request, and an update sends something."""
+    # A request whose route takes no body fields is an action such as PATCH /tasks/:id/complete.
+    takes_body = {(binding["method"], binding["path"]) for binding in capability["bindings"] if "(body," in binding["inputs"]}
     used = set()
     for step in operation.steps:
-        if step.method in {"PATCH", "PUT"} and not step.body:
+        if (step.method, step.path) in takes_body and step.method in {"PATCH", "PUT"} and not step.body:
             raise ValueError(f"{operation.capability_id}: {step.method} {step.path} must send a body")
+        for name, value in step.path_params.items():
+            # "current_user.id", "{me}", ":userId": a reference written as a literal value.
+            if getattr(value, "kind", None) == "constant" and re.search(r"(?i)user|current|self|\bme\b|[{}.$:]", str(value.value)):
+                raise ValueError(f"{operation.capability_id}: route parameter {name} is not a literal value; take it from "
+                                 "an input, or use {\"kind\":\"current_user\"} for the user's own record")
         for value in [*step.path_params.values(), *(step.query or {}).values(), *(step.body or {}).values()]:
             item = getattr(value, "item", value)
             if getattr(item, "kind", None) == "input":
@@ -68,17 +83,22 @@ def compile_batch(client, model, catalog, batch, label):
             sorted(operations.operations, key=lambda op: op.capability_id),
             sorted(batch, key=lambda item: item["id"]),
         ):
-            check_usage(operation)
+            check_usage(operation, capability)
             declared = {item["name"]: (item["type"], item.get("required", True)) for item in capability.get("inputs", [])}
             actual = {name: (field.type, field.required) for name, field in operation.inputs.items()}
-            if declared and declared != actual:
+            # An input for the user's own identifier may give way to {"kind":"current_user"}.
+            own = sum(getattr(value, "kind", None) == "current_user" for step in operation.steps
+                      for value in [*step.path_params.values(), *(step.query or {}).values(), *(step.body or {}).values()])
+            dropped = set(declared) - set(actual)
+            if declared and (actual.items() - declared.items() or len(dropped) > own):
                 raise ValueError(f"{operation.capability_id}: inputs (type, required) must be exactly {declared}")
         return operations.operations
 
     return explore(
         client, model,
         [{"role": "system", "content": PROMPT + json.dumps(Operations.model_json_schema())},
-         {"role": "user", "content": json.dumps(compact, ensure_ascii=False)}],
+         {"role": "user", "content": json.dumps(
+             {**compact, "current_user": catalog.get("app", {}).get("identity")}, ensure_ascii=False)}],
         parse, max_rounds=4, label=label,
     )
 

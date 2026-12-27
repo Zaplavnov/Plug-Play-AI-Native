@@ -42,6 +42,14 @@ class Constant(Record):
     value: str | int | bool | list[str] | None
 
 
+class CurrentUser(Record):
+    """The identifier of the user the assistant acts for, as the application itself reports it."""
+    kind: Literal["current_user"]
+    # A dotted path in the application's answer about the signed-in user, such as "user.username";
+    # absent for the identifier itself.
+    field: str | None = None
+
+
 class ResponseField(Record):
     kind: Literal["response_field"]
     step: Name
@@ -54,7 +62,8 @@ class AppendUnique(Record):
     item: InputValue | Constant
 
 
-Value = Annotated[InputValue | Constant | ResponseField | AppendUnique, Field(discriminator="kind")]
+Simple = Annotated[InputValue | Constant | CurrentUser, Field(discriminator="kind")]
+Value = Annotated[InputValue | Constant | CurrentUser | ResponseField | AppendUnique, Field(discriminator="kind")]
 
 
 class AllTrue(Record):
@@ -66,9 +75,9 @@ class Step(Record):
     id: Name
     method: Method
     path: Route
-    path_params: dict[Name, InputValue | Constant]
+    path_params: dict[Name, Simple]
     # Query-string parameters; absent in packages that do not use them.
-    query: dict[Name, InputValue | Constant] | None = None
+    query: dict[Name, Simple] | None = None
     body: dict[Name, Value] | None
     only_if_all_true: AllTrue | None
 
