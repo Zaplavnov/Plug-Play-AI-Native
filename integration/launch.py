@@ -21,6 +21,7 @@ import shutil
 import socket
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.error
 import urllib.request
@@ -44,6 +45,19 @@ RUN apt-get update && apt-get install -y --no-install-recommends python3 python3
     && rm -rf /var/lib/apt/lists/* && npm install -g pnpm@9
 COPY --from=ghcr.io/astral-sh/uv:latest /uv /usr/local/bin/uv
 ENV UV_LINK_MODE=copy PIP_BREAK_SYSTEM_PACKAGES=1
+"""
+WIDGET_IMAGE = """FROM node:24-bookworm AS build
+WORKDIR /sdk
+COPY package.json package-lock.json ./
+RUN npm ci --ignore-scripts --no-audit --no-fund
+COPY tsconfig.json tsconfig.types.json vite.config.ts ./
+COPY src/ src/
+RUN npm run build && mkdir /out \\
+    && archive=$(npm pack --silent --pack-destination /out) \\
+    && mv "/out/$archive" /out/pnp-ai-react.tgz
+
+FROM scratch
+COPY --from=build /out/pnp-ai-react.tgz /
 """
 
 
@@ -225,6 +239,17 @@ def answers(url):
         return False
 
 
+def assistant_answers(url):
+    try:
+        with urllib.request.urlopen(url, timeout=5) as reply:
+            if reply.headers.get_content_type() != "application/json":
+                return False
+            health = json.load(reply)
+            return isinstance(health, dict) and health.get("status") == "ok" and isinstance(health.get("tools"), list)
+    except (OSError, ValueError):
+        return False
+
+
 def tail(text, lines=80):
     return "\n".join(text.splitlines()[-lines:])
 
@@ -256,7 +281,7 @@ def start(workdir, plan, host_port, *, wait_seconds=240, log=print):
             f"API {api_url}": code.isdigit() and 100 <= int(code) < 500,
             f"page :{plan.ui_port}{plan.ui_path}": answers(f"http://127.0.0.1:{host_port}{plan.ui_path}"),
             f"assistant through the page's /ai proxy (:{plan.ui_port}/ai/health)":
-                answers(f"http://127.0.0.1:{host_port}/ai/health"),
+                assistant_answers(f"http://127.0.0.1:{host_port}/ai/health"),
         }
         if all(checks.values()):
             return None
@@ -266,13 +291,22 @@ def start(workdir, plan, host_port, *, wait_seconds=240, log=print):
 
 
 def pack_widget(target):
-    """Build the widget package from sdk/ of this repository."""
+    """Build the SDK in Docker and export only the finished package."""
     sdk = REPOSITORY / "sdk"
-    for command in (["npm", "install", "--ignore-scripts", "--no-audit", "--no-fund"], ["npm", "run", "build"]):
-        subprocess.run(command, cwd=sdk, check=True, capture_output=True, text=True)
-    name = subprocess.run(["npm", "pack", "--silent", "--pack-destination", str(target.parent)],
-                          cwd=sdk, check=True, capture_output=True, text=True).stdout.strip().splitlines()[-1]
-    (target.parent / name).replace(target)
+    with tempfile.TemporaryDirectory(prefix="widget-", dir=target.parent) as directory:
+        work = Path(directory)
+        context = work / "sdk"
+        context.mkdir()
+        for name in ("package.json", "package-lock.json", "tsconfig.json", "tsconfig.types.json", "vite.config.ts"):
+            shutil.copyfile(sdk / name, context / name)
+        shutil.copytree(sdk / "src", context / "src")
+        output = work / "out"
+        subprocess.run(
+            ["docker", "buildx", "build", "--progress=plain", "--output", f"type=local,dest={output}",
+             "-f", "-", str(context)],
+            input=WIDGET_IMAGE, check=True, text=True, timeout=1800,
+        )
+        (output / "pnp-ai-react.tgz").replace(target)
 
 
 def prepare(snapshot, *, patch, config, widget, workdir, api_port):
@@ -283,7 +317,10 @@ def prepare(snapshot, *, patch, config, widget, workdir, api_port):
     archive = subprocess.run(["git", "-C", str(snapshot.repo), "archive", snapshot.commit],
                              check=True, capture_output=True).stdout
     subprocess.run(["tar", "-x", "-C", str(app)], input=archive, check=True, capture_output=True)
-    subprocess.run(["git", "apply", str(patch.resolve())], cwd=app, check=True, capture_output=True, text=True)
+    # The archive has no .git. Pin Git to this work tree so it cannot discover the outer repository
+    # and silently skip patch paths outside the archive's prefix in that repository.
+    subprocess.run(["git", f"--git-dir={app.resolve() / '.git'}", f"--work-tree={app.resolve()}",
+                    "apply", str(patch.resolve())], cwd=app, check=True, capture_output=True, text=True)
     (workdir / "pnp").mkdir(exist_ok=True)
     shutil.copy(widget, workdir / "pnp" / "pnp-ai-react.tgz")
     (app / ".dockerignore").write_text("**/node_modules\n**/.venv\n.git\n", encoding="utf-8")
@@ -369,7 +406,7 @@ def main():
     parser.add_argument("--ref", default="HEAD")
     parser.add_argument("--patch", type=Path, help="The patch from patch.py.")
     parser.add_argument("--config", type=Path, help="pnp.yaml that points to the approved package.")
-    parser.add_argument("--widget", type=Path, help="pnp-ai-react-*.tgz; built from sdk/ when not given.")
+    parser.add_argument("--widget", type=Path, help="Prebuilt pnp-ai-react-*.tgz; otherwise build sdk/ in Docker.")
     parser.add_argument("--workdir", type=Path, required=True, help="Where the demo is assembled, outside the checkout.")
     parser.add_argument("--port", type=int, default=0, help="Port of the demo on this machine; a free one by default.")
     parser.add_argument("--attempts", type=int, default=4)
@@ -391,14 +428,18 @@ def main():
         repo = Path(os.fsdecode(git(args.repo, "rev-parse", "--show-toplevel")).strip()).resolve()
         if workdir.is_relative_to(repo):
             parser.error("Choose a workdir outside the analyzed repository.")
-        missing = [tool for tool in ("docker", *([] if args.widget else ["npm"])) if not shutil.which(tool)]
-        if missing or subprocess.run(["docker", "info"], capture_output=True).returncode:
-            raise ValueError(f"не найдено: {', '.join(missing)}" if missing else "Docker не запущен: запустите его и повторите")
+        if not shutil.which("docker"):
+            raise ValueError("не найдено: docker")
+        if subprocess.run(["docker", "info"], capture_output=True).returncode:
+            raise ValueError("Docker недоступен: проверьте, что служба запущена и у панели есть доступ")
+        for plugin in ("compose", "buildx"):
+            if subprocess.run(["docker", plugin, "version"], capture_output=True).returncode:
+                raise ValueError(f"не найден плагин Docker {plugin}; установите его на сервере панели")
         workdir.mkdir(parents=True, exist_ok=True)
         (workdir / "launch.json").unlink(missing_ok=True)
         widget = args.widget or workdir / "pnp-ai-react.tgz"
         if not args.widget:
-            log("Сборка виджета…")
+            log("Сборка виджета в Docker…")
             pack_widget(widget)
         # Built once: a rebuilt base would throw away the cached dependency layers of every demo.
         if subprocess.run(["docker", "image", "inspect", BASE_TAG], capture_output=True).returncode:

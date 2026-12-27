@@ -6,6 +6,7 @@ import signal
 import subprocess
 import sys
 import threading
+from time import monotonic
 from collections.abc import Callable
 from pathlib import Path
 
@@ -13,6 +14,7 @@ import yaml
 from pnp_runtime.approve import Approval, ApprovalError, approved_catalog, approved_package, draft_approval
 from pnp_runtime.package import Package
 
+from .demo_access import DemoAccessError, close_public_demo
 from .projects import Project, ProjectError, now
 
 REPOSITORY = Path(__file__).resolve().parents[2]
@@ -107,13 +109,16 @@ class Runner:
         lines = self.build(project, stage, model=self.model, **options)
         if stage != "launch":
             self.stop_demo(project)  # the demo was built from results that are about to change
+        else:
+            self.unpublish_demo(project)
         project.reset_after(stage)
+        started = monotonic()
         project.update(stage, status="running", error=None, started=now(), finished=None)
-        thread = threading.Thread(target=self._run, args=(project, stage, lines), daemon=True)
+        thread = threading.Thread(target=self._run, args=(project, stage, lines, started), daemon=True)
         self.threads[project.id] = thread
         thread.start()
 
-    def _run(self, project: Project, stage: str, lines: list[list[str]]) -> None:
+    def _run(self, project: Project, stage: str, lines: list[list[str]], started: float) -> None:
         error = None
         try:
             with project.log(stage).open("w", encoding="utf-8") as log:
@@ -136,7 +141,8 @@ class Runner:
             print(f"stage {stage} of {project.id} failed: {error}", file=sys.stderr)
         self.processes.pop(project.id, None)
         self.cancelled.discard(project.id)
-        project.update(stage, status="failed" if error else "done", error=error, finished=now())
+        project.update(stage, status="failed" if error else "done", error=error, finished=now(),
+                       duration_seconds=round(monotonic() - started, 3))
 
     def cancel(self, project: Project) -> None:
         """Stop the stage that is running for the project."""
@@ -148,12 +154,20 @@ class Runner:
 
     def stop_demo(self, project: Project) -> None:
         """Stop the containers of the project's demo, if it has one."""
+        self.unpublish_demo(project)
         if not project.file("demo/compose.json").exists():
             return
         with project.log("stop").open("w", encoding="utf-8") as log:
             for line in self.build(project, "stop", model=self.model):
                 subprocess.run(line, stdout=log, stderr=subprocess.STDOUT, cwd=project.root, env=STAGE_ENVIRONMENT)
         project.file("demo/launch.json").unlink(missing_ok=True)
+
+    def unpublish_demo(self, project: Project) -> None:
+        if project.file("demo/launch.json").exists():
+            try:
+                close_public_demo(project.id)
+            except DemoAccessError as error:
+                print(f"Не удалось закрыть внешний адрес демо {project.id}: {error}", file=sys.stderr)
 
     def wait(self, project: Project, timeout: float = 30) -> None:
         thread = self.threads.get(project.id)
@@ -173,4 +187,7 @@ def explain(stage: str, error: str) -> str:
 
 def last_line(path: Path) -> str:
     lines = [line.strip() for line in path.read_text(encoding="utf-8", errors="replace").splitlines() if line.strip()]
+    for line in reversed(lines):
+        if line.startswith("Ошибка:"):
+            return line[:500]
     return lines[-1][:500] if lines else ""

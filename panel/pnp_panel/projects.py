@@ -22,7 +22,13 @@ class ProjectError(ValueError):
 
 
 def now() -> str:
-    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+    return datetime.now(timezone.utc).isoformat(timespec="milliseconds")
+
+
+def duration_seconds(started: str | None, finished: str | None) -> float | None:
+    if not started or not finished:
+        return None
+    return max(0, round((datetime.fromisoformat(finished) - datetime.fromisoformat(started)).total_seconds(), 3))
 
 
 class Project:
@@ -52,14 +58,30 @@ class Project:
     def state(self) -> dict:
         state = json.loads(self.file("state.json").read_text(encoding="utf-8"))
         for stage in STAGES:  # a project created before a stage existed
-            state["stages"].setdefault(stage, {"status": "pending", "error": None, "started": None, "finished": None})
+            record = state["stages"].setdefault(
+                stage, {"status": "pending", "error": None, "started": None, "finished": None}
+            )
+            record.setdefault("duration_seconds", duration_seconds(record["started"], record["finished"]))
+            if "runs" not in record:
+                record["runs"] = (
+                    [record.copy()] if record["started"] and record["status"] in {"done", "failed"} else []
+                )
         return state
 
     def update(self, stage: str | None = None, **fields) -> dict:
         """Change the project's state, or one stage's when ``stage`` is given."""
         with self._lock:
             state = self.state
-            (state["stages"][stage] if stage else state).update(fields)
+            if stage:
+                record = state["stages"][stage]
+                record.update(fields)
+                record["duration_seconds"] = fields.get(
+                    "duration_seconds", duration_seconds(record["started"], record["finished"])
+                )
+                if fields.get("status") in {"done", "failed"}:
+                    record["runs"].append({key: value for key, value in record.items() if key != "runs"})
+            else:
+                state.update(fields)
             temporary = self.file("state.json.tmp")
             temporary.write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8")
             temporary.replace(self.file("state.json"))

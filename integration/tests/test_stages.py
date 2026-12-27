@@ -37,7 +37,7 @@ class Script:
         if isinstance(reply, tuple):  # a tool call: (name, arguments)
             function = SimpleNamespace(name=reply[0], arguments=json.dumps(reply[1]))
             calls = [SimpleNamespace(id="call", function=function)]
-        content = None if calls else json.dumps(reply, ensure_ascii=False)
+        content = None if calls else reply if isinstance(reply, str) else json.dumps(reply, ensure_ascii=False)
         dump = {"role": "assistant", **({"content": content} if content else {})}
         if calls:
             dump["tool_calls"] = [{"id": "call", "type": "function",
@@ -102,6 +102,19 @@ def test_survey_resumes_from_cache(snapshot, tmp_path_factory):
     replies = [{"app": APP, "routes": ROUTES}, ("read", {"path": "server.js", "start": 1, "end": 4}), ACTIONS]
     first = survey(Script(*replies), "m", snapshot, workers=1, cache=cache)
     assert survey(Script(), "m", snapshot, workers=1, cache=cache)["actions"] == first["actions"]
+
+
+def test_survey_repairs_final_reply_after_reading_budget(snapshot):
+    final = "<think>metadata</think>\n```json\n" + json.dumps(ACTIONS) + "\n```"
+    client = Script(
+        {"app": APP, "routes": ROUTES},
+        ("read", {"path": "server.js", "start": 1, "end": 4}),
+        "<think>unfinished response",
+        final,
+    )
+    document = survey(client, "m", snapshot, workers=1, max_rounds=2)
+    assert len(document["actions"]) == 2
+    assert "Исправь ошибки" in client.requests[-1][-1]["content"]
 
 
 @pytest.fixture

@@ -5,3 +5,6 @@
 # LangGraph
 .langgraph_api/
 .agents/skills
+
+# Local panel project data
+/workspace

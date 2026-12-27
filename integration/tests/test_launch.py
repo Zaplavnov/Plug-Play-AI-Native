@@ -1,6 +1,7 @@
 """The launch stage without a model and without Docker: the plan check, the files it becomes, the repair loop."""
 
 import json
+from pathlib import Path
 
 import pytest
 import yaml
@@ -22,6 +23,25 @@ PLAN = {
 
 def plan(**changes):
     return json.dumps({**PLAN, **changes})
+
+
+def test_widget_builder_exports_the_package_from_docker(tmp_path, monkeypatch):
+    def build(command, **options):
+        assert command[:3] == ["docker", "buildx", "build"]
+        context = Path(command[-1])
+        assert (context / "package-lock.json").is_file()
+        assert (context / "src" / "index.ts").is_file()
+        assert not (context / "node_modules").exists()
+        assert "RUN npm ci" in options["input"]
+        output = Path(command[command.index("--output") + 1].removeprefix("type=local,dest="))
+        output.mkdir()
+        (output / "pnp-ai-react.tgz").write_bytes(b"widget")
+
+    monkeypatch.setattr(launch.subprocess, "run", build)
+    target = tmp_path / "pnp-ai-react.tgz"
+    launch.pack_widget(target)
+    assert target.read_bytes() == b"widget"
+    assert list(tmp_path.iterdir()) == [target]
 
 
 @pytest.mark.parametrize("changes, message", [
@@ -63,7 +83,7 @@ def test_ports_fixed_in_the_code_are_published_under_their_own_numbers(repo):  #
 
 
 def test_runtime_configuration_points_at_the_application_container(repo, tmp_path_factory):  # noqa: F811
-    work, source = tmp_path_factory.mktemp("work"), tmp_path_factory.mktemp("config")
+    work, source = repo / "workspace" / "demo", tmp_path_factory.mktemp("config")
     (source / "pnp.yaml").write_text(yaml.safe_dump({
         "application": {"name": "Demo", "base_url": "http://127.0.0.1:8000"}, "package": "package.approved.json",
         "model": {"name": "m"}}), encoding="utf-8")

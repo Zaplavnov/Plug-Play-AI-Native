@@ -14,6 +14,7 @@ import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from threading import Lock
 from typing import Literal
 
 from openai import OpenAI, OpenAIError
@@ -140,10 +141,12 @@ def check_actions(snapshot, routes, text):
         if declared != in_path:
             raise ValueError(f"{action.id}: path parameters must be exactly {sorted(declared)}")
         for source in action.evidence:
+            span = range(source.start, source.end + 1)
+            if not 0 < len(span) <= 40:
+                raise ValueError(f"{action.id}: evidence {source} must span 1–40 lines; shorten it")
             read = snapshot.read_ranges.get(source.path, [])
             covered = {number for start, end in read for number in range(start, end + 1)}
-            span = range(source.start, source.end + 1)
-            if not 0 < len(span) <= 40 or not all(number in covered for number in span):
+            if not all(number in covered for number in span):
                 raise ValueError(f"{action.id}: read the evidence before citing {source}; read so far: {read}")
     return actions
 
@@ -153,10 +156,13 @@ def survey(client, model, snapshot, *, focus=None, workers=3, max_rounds=18, cac
     done = json.loads(cache.read_text(encoding="utf-8")) if cache and cache.is_file() else {}
     if done.get("commit") != snapshot.commit or done.get("focus") != focus:
         done = {"commit": snapshot.commit, "focus": focus, "batches": {}}
+    cache_lock = Lock()
 
     def remember():
         if cache:
-            cache.write_text(json.dumps(done, ensure_ascii=False), encoding="utf-8")
+            temporary = cache.with_suffix(".tmp")
+            temporary.write_text(json.dumps(done, ensure_ascii=False), encoding="utf-8")
+            temporary.replace(cache)
 
     task = focus or "Исследуй репозиторий."
     overview = Overview.model_validate(done["overview"]) if "overview" in done else explore(
@@ -164,7 +170,7 @@ def survey(client, model, snapshot, *, focus=None, workers=3, max_rounds=18, cac
         [{"role": "system", "content": OVERVIEW_PROMPT + json.dumps(Overview.model_json_schema())},
          {"role": "user", "content": task}],
         lambda text: check_overview(snapshot, text),
-        snapshot=snapshot, max_rounds=max_rounds, label="Обзор",
+        snapshot=snapshot, max_rounds=max_rounds, repairs=3, label="Обзор",
     )
     done["overview"] = overview.model_dump()
     remember()
@@ -182,10 +188,11 @@ def survey(client, model, snapshot, *, focus=None, workers=3, max_rounds=18, cac
             [{"role": "system", "content": ACTIONS_PROMPT + json.dumps(Actions.model_json_schema())},
              {"role": "user", "content": f"Приложение: {overview.app.name}. {overview.app.description}\n\n{listing}"}],
             lambda text: check_actions(snapshot, batch, text),
-            snapshot=snapshot, max_rounds=max_rounds, label=f"Действия {number}/{len(batches)}",
+            snapshot=snapshot, max_rounds=max_rounds, repairs=3, label=f"Действия {number}/{len(batches)}",
         )
-        done["batches"][key] = [action.model_dump() for action in actions]
-        remember()
+        with cache_lock:
+            done["batches"][key] = [action.model_dump() for action in actions]
+            remember()
         return actions
 
     with ThreadPoolExecutor(max_workers=workers) as pool:

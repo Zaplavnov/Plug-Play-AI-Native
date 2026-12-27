@@ -86,6 +86,33 @@ def finish(client, runner, project_id):
     return client.get(f"/api/projects/{project_id}").json()
 
 
+def test_stage_timings_survive_retries_and_panel_restart(panel):
+    client, runner = panel
+    pid = upload(client, {"server.js": "app.get('/items')"}).json()["id"]
+    path = f"/api/projects/{pid}"
+    for _ in range(2):
+        assert client.post(f"{path}/stages/survey/run").status_code == 202
+        record = finish(client, runner, pid)["stages"]["survey"]
+        assert record["status"] == "done"
+        assert record["duration_seconds"] > 0
+
+    state_file = client.workspace / pid / "state.json"
+    state = json.loads(state_file.read_text())
+    assert len(state["stages"]["survey"]["runs"]) == 2
+    state["stages"]["propose"].update(status="running", started=record["finished"])
+    state["stages"]["source"].pop("runs")
+    state["stages"]["source"].pop("duration_seconds")
+    state_file.write_text(json.dumps(state))
+
+    restarted = TestClient(create_app(client.workspace, runner)).get(path).json()
+    assert restarted["server_time"]
+    assert restarted["stages"]["survey"] == record
+    assert len(restarted["stages"]["source"]["runs"]) == 1
+    interrupted = restarted["stages"]["propose"]["runs"][0]
+    assert interrupted["status"] == "failed"
+    assert interrupted["duration_seconds"] is None
+
+
 def test_uploaded_code_goes_through_survey_proposals_and_approval(panel):
     client, runner = panel
     project = upload(client, {"shop/server.js": "app.get('/items')", "shop/node_modules/x/index.js": "junk"}).json()
@@ -156,8 +183,28 @@ def test_page_is_served(panel):
 def test_demo_starts_after_tools_and_patch_and_stops_when_its_inputs_change(panel, monkeypatch):
     client, runner = panel
     monkeypatch.setattr("pnp_panel.stages.apply_approval_to_package", lambda project: None)
+    monkeypatch.setattr("pnp_panel.server.demo_ready", lambda address: True)
     monkeypatch.setitem(FAIL_PATCH, "fail", False)
     pid = upload(client, {"server.js": "x"}).json()["id"]
+    endpoint = {}
+    creates = []
+
+    def agent_request(method, path, payload=None):
+        if method == "POST":
+            assert path == "/api/endpoints"
+            assert payload["name"] == f"pnp-public-demo-{pid}"
+            assert payload["traffic_policy"]["on_http_request"][0]["actions"][0]["config"]["headers"] == {
+                "host": "127.0.0.1:8730",
+            }
+            creates.append(payload)
+            endpoint.update(url="https://demo.example", upstream=payload["upstream"])
+        else:
+            assert path == f"/api/endpoints/pnp-public-demo-{pid}"
+            if method == "DELETE":
+                endpoint.clear()
+            return endpoint or None
+
+    monkeypatch.setattr("pnp_panel.demo_access.agent_request", agent_request)
     run = lambda stage: (client.post(f"/api/projects/{pid}/stages/{stage}/run"), finish(client, runner, pid))[1]  # noqa: E731
     run("survey"), run("propose")
     client.put(f"/api/projects/{pid}/approval", json={"capabilities": {"list_items": {"approved": True}}})
@@ -167,14 +214,22 @@ def test_demo_starts_after_tools_and_patch_and_stops_when_its_inputs_change(pane
     state = run("launch")
     assert state["stages"]["launch"]["status"] == "done"
     assert state["summary"]["launch"]["url"] == "http://127.0.0.1:8730/" and state["summary"]["launch"]["attempts"] == 2
+    assert state["summary"]["launch"]["public_url"] is None
+    for _ in range(2):
+        assert client.post(f"/api/projects/{pid}/demo/publish").json() == {"url": "https://demo.example/"}
+    assert len(creates) == 1
+    assert client.get(f"/api/projects/{pid}").json()["summary"]["launch"]["public_url"] == "https://demo.example/"
 
     # New tools: the running demo is stopped and the step is open again; the patch stays valid.
     state = run("generate")
+    assert not endpoint
     assert (client.workspace / pid / "stopped").exists()
     assert state["stages"]["launch"]["status"] == "pending" and "launch" not in state["summary"]
     assert state["stages"]["patch"]["status"] == "done"
 
     run("launch")
+    monkeypatch.setattr("pnp_panel.server.demo_ready", lambda address: False)
+    assert client.post(f"/api/projects/{pid}/demo/publish").status_code == 409
     state = client.post(f"/api/projects/{pid}/demo/stop").json()
     assert state["stages"]["launch"]["status"] == "pending" and "launch" not in state["summary"]
 

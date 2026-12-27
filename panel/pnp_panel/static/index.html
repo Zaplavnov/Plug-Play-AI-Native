@@ -177,23 +177,41 @@ document.getElementById('create').onsubmit = async (event) => {
   } catch (error) { box.replaceChildren(errorBox(error.message)); }
 };
 
-const elapsed = (record) => {
-  if (!record.started) return '';
-  const seconds = Math.max(0, Math.round(((record.finished ? new Date(record.finished) : new Date()) - new Date(record.started)) / 1000));
+function elapsed(record, serverTime) {
+  const duration = record.status === 'running'
+    ? (Date.parse(serverTime) - Date.parse(record.started)) / 1000 : record.duration_seconds;
+  if (!Number.isFinite(duration)) return '';
+  if (record.status !== 'running' && duration < 1) return 'менее 1 с';
+  const seconds = Math.max(0, Math.floor(duration));
   return seconds < 60 ? `${seconds} с` : `${Math.floor(seconds / 60)} мин ${seconds % 60} с`;
-};
+}
+
+function stageStatus(record, serverTime) {
+  const duration = elapsed(record, serverTime);
+  return duration ? `${STATUS[record.status]} · ${duration}` : STATUS[record.status];
+}
+
+function timingHistory(runs) {
+  if (!runs.length) return null;
+  return el('details', {},
+    el('summary', {textContent: `Время запусков (${runs.length})`}),
+    el('ol', {}, ...runs.map((run) => el('li', {
+      textContent: `${new Date(run.started).toLocaleString('ru-RU')} — ${STATUS[run.status]}, ${elapsed(run) || 'время неизвестно'}`,
+    }))));
+}
 
 // A finished step folds into one line with its result; the step to do next is open and highlighted.
-function stageCard(number, key, record, body, brief, isNext) {
+function stageCard(number, key, record, body, brief, isNext, serverTime) {
   const open = opened[key] ?? (record.status !== 'done' || isNext);
-  const status = record.status === 'running' ? `${STATUS.running} ${elapsed(record)}` : STATUS[record.status];
+  const status = stageStatus(record, serverTime);
   const head = el('div', {className: 'head', onclick: () => { opened[key] = !open; shown = ''; refresh(); }},
     el('h2', {}, TITLES[key], el('span', {className: 'status', textContent: status})),
     el('span', {className: 'brief', textContent: open ? '' : brief || ''}),
     record.status === 'done' ? el('span', {className: 'toggle', textContent: open ? 'Свернуть' : 'Показать'}) : null);
   return el('div', {className: `card stage ${record.status}${isNext ? ' next' : ''}`, id: `stage-${key}`},
     el('div', {className: 'badge', textContent: record.status === 'done' ? '✓' : record.status === 'failed' ? '!' : String(number)}),
-    el('div', {}, head, record.error ? errorBox(record.error) : null, open ? body : null));
+    el('div', {}, head, record.error ? errorBox(record.error) : null, open ? body : null,
+      open ? timingHistory(record.runs) : null));
 }
 
 function stepper(project, next) {
@@ -321,14 +339,18 @@ function launchBody(project, busy) {
   stop.onclick = () => act(stop, () => api(`/api/projects/${project.id}/demo/stop`, {method: 'POST'}));
   const again = runButton(project, 'launch', 'Запустить демо', !busy);
   again.textContent = 'Пересобрать и запустить';
+  const publish = el('button', {className: 'secondary', textContent: 'Создать внешнюю ссылку', disabled: busy});
+  publish.onclick = () => act(publish, () => api(`/api/projects/${project.id}/demo/publish`, {method: 'POST'}));
+  const panelIsLocal = ['127.0.0.1', 'localhost', '[::1]'].includes(location.hostname);
+  const url = launch.public_url || (panelIsLocal ? launch.url : null);
   return [
-    el('p', {}, 'Приложение с ассистентом работает: ',
-      el('a', {href: launch.url, target: '_blank', rel: 'noopener', textContent: launch.url}),
-      '. Чат открывается кнопкой в правом нижнем углу страницы.'),
+    launch.ready && url ? el('p', {}, el('a', {href: url, target: '_blank', rel: 'noopener',
+      textContent: launch.public_url ? 'Открыть демо по внешней ссылке' : 'Открыть локальное демо'})) : null,
+    !launch.ready ? el('p', {className: 'muted', textContent: 'Демо сейчас не отвечает.'}) : null,
     launch.attempts > 1 ? el('details', {}, el('summary', {textContent: `Запустилось с ${launch.attempts}-й попытки: что исправлено`}),
       launch.repairs.map((repair) => el('pre', {textContent: `Попытка ${repair.attempt}, этап ${repair.stage}:\n${repair.logs}`}))) : null,
     launch.notes.length ? el('ul', {}, launch.notes.map((note) => el('li', {className: 'muted', textContent: note}))) : null,
-    el('div', {className: 'row'}, stop, again),
+    el('div', {className: 'row'}, launch.ready && !launch.public_url ? publish : null, stop, again),
   ];
 }
 
@@ -361,7 +383,7 @@ async function draw(project) {
   body.patch.push(el('div', {className: 'row'}, runButton(project, 'patch', 'Подготовить патч', done('source') && !busy)));
   if (done('patch')) body.patch.push(...await patchBody(project));
 
-  body.launch.push(el('p', {textContent: 'Платформа сама разбирается, как запустить приложение, собирает его в Docker вместе с патчем и движком ассистента и следит за запуском. Если что-то не собралось или не поднялось, она читает журналы и исправляет план запуска. Первый запуск занимает несколько минут.'}));
+  body.launch.push(el('p', {textContent: 'Платформа собирает виджет и приложение в Docker. Для запуска нужны Docker, Compose и Buildx. Если приложение не собралось или не поднялось, платформа читает журналы и исправляет план запуска.'}));
   if (done('launch') && project.summary.launch) body.launch.push(...launchBody(project, busy));
   else body.launch.push(el('div', {className: 'row'}, runButton(project, 'launch', 'Запустить демо', done('generate') && done('patch') && !busy)));
 
@@ -377,7 +399,7 @@ async function draw(project) {
     approve: summary.approve && `разрешено: ${summary.approve.approved}`,
     generate: summary.generate && `инструментов: ${summary.generate.tools}`,
     patch: summary.patch && `файлов в патче: ${summary.patch.files}`,
-    launch: summary.launch && summary.launch.url,
+    launch: summary.launch && summary.launch.public_url,
   };
   // The step the developer should act on: the first one that is not done and can be started.
   const order = ['source', 'survey', 'propose', 'approve', 'generate', 'patch', 'launch'];
@@ -385,7 +407,7 @@ async function draw(project) {
   document.getElementById('main').replaceChildren(
     el('div', {className: 'row'}, el('h2', {textContent: project.name, style: 'margin:0;font-size:20px'}), remove),
     stepper(project, next),
-    ...order.map((stage, index) => stageCard(index + 1, stage, stages[stage], body[stage], brief[stage], stage === next)));
+    ...order.map((stage, index) => stageCard(index + 1, stage, stages[stage], body[stage], brief[stage], stage === next, project.server_time)));
 }
 
 async function refresh() {
@@ -397,10 +419,13 @@ async function refresh() {
   const running = Object.values(project.stages).some((record) => record.status === 'running');
   const signature = JSON.stringify(project.stages) + JSON.stringify(project.summary);
   if (signature === shown && !running) return;
-  // While a stage runs only its log changes; do not redraw the approval form under the developer's hands.
+  // Update the timer and log without redrawing the approval form.
   if (signature === shown && running) {
     const stage = Object.keys(project.stages).find((key) => project.stages[key].status === 'running');
-    const view = document.querySelector('.stage.running pre');
+    const card = document.getElementById(`stage-${stage}`);
+    const timer = card?.querySelector('.status');
+    if (timer) timer.textContent = stageStatus(project.stages[stage], project.server_time);
+    const view = card?.querySelector('pre');
     if (view) view.replaceWith(await logView(project, stage));
     return;
   }

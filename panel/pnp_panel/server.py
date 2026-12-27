@@ -6,12 +6,14 @@
 import argparse
 import os
 from pathlib import Path
+from threading import Lock
 
 import yaml
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse, PlainTextResponse
 from pydantic import BaseModel
 
+from .demo_access import DemoAccessError, demo_address, demo_ready, public_url
 from .projects import STAGES, Project, ProjectError, Projects, check_git_url, name_from_url, now, unpack_archive
 from .stages import Runner, save_approval
 
@@ -44,13 +46,28 @@ def overview(project: Project) -> dict:
     if project.file("demo/launch.json").exists():
         launch = project.read_json("demo/launch.json")
         summary["launch"] = {key: launch[key] for key in ("url", "attempts", "notes", "repairs")}
-    return {**state, "summary": summary}
+    return {**state, "summary": summary, "server_time": now()}
 
 
 def create_app(workspace: Path, runner: Runner | None = None) -> FastAPI:
     projects = Projects(workspace)
     runner = runner or Runner()
     app = FastAPI(title="Plug and Play AI Native panel")
+    demo_lock = Lock()
+
+    def demo_overview(project: Project):
+        state = overview(project)
+        launch = state["summary"].get("launch")
+        if launch and state["stages"]["launch"]["status"] == "done":
+            launch.update(ready=False, public_url=None)
+            try:
+                address = demo_address(launch["url"])
+                launch["ready"] = demo_ready(address)
+                if launch["ready"]:
+                    launch["public_url"] = public_url(project.id, address)
+            except DemoAccessError:
+                pass
+        return state
 
     def find(project_id: str) -> Project:
         try:
@@ -84,12 +101,13 @@ def create_app(workspace: Path, runner: Runner | None = None) -> FastAPI:
             if len(data) > MAX_UPLOAD_BYTES:
                 raise HTTPException(413, "Архив больше 100 МБ.")
             project = projects.create(Path(archive.filename).stem, f"архив {archive.filename}")
+            started = now()
             try:
                 unpack_archive(data, project.repo)
             except ProjectError as error:
                 projects.delete(project)
                 raise HTTPException(400, str(error)) from None
-            project.update("source", status="done", started=now(), finished=now())
+            project.update("source", status="done", started=started, finished=now())
         elif git_url:
             url = guarded(lambda: check_git_url(git_url))
             project = projects.create(name_from_url(url), url)
@@ -100,24 +118,45 @@ def create_app(workspace: Path, runner: Runner | None = None) -> FastAPI:
 
     @app.get("/api/projects/{project_id}")
     def get_project(project_id: str):
-        return overview(find(project_id))
+        return demo_overview(find(project_id))
 
     @app.delete("/api/projects/{project_id}", status_code=204)
     def delete_project(project_id: str):
         project = find(project_id)
-        if any(record["status"] == "running" for record in project.state["stages"].values()):
-            raise HTTPException(400, "Дождитесь окончания текущего этапа.")
-        runner.stop_demo(project)
-        projects.delete(project)
+        with demo_lock:
+            if any(record["status"] == "running" for record in project.state["stages"].values()):
+                raise HTTPException(400, "Дождитесь окончания текущего этапа.")
+            runner.stop_demo(project)
+            projects.delete(project)
 
     @app.post("/api/projects/{project_id}/demo/stop")
     def stop_demo(project_id: str):
         project = find(project_id)
-        if project.state["stages"]["launch"]["status"] == "running":
-            raise HTTPException(400, "Дождитесь окончания запуска.")
-        runner.stop_demo(project)
-        project.update("launch", status="pending", error=None, started=None, finished=None)
+        with demo_lock:
+            if project.state["stages"]["launch"]["status"] == "running":
+                raise HTTPException(400, "Дождитесь окончания запуска.")
+            runner.stop_demo(project)
+            project.update("launch", status="pending", error=None, started=None, finished=None)
         return overview(project)
+
+    @app.post("/api/projects/{project_id}/demo/publish")
+    def publish_demo(project_id: str):
+        with demo_lock:
+            project = find(project_id)
+            launch = overview(project)
+            demo = launch["summary"].get("launch")
+            if launch["stages"]["launch"]["status"] != "done" or not demo:
+                raise HTTPException(409, "Дождитесь запуска демо.")
+            try:
+                address = demo_address(demo["url"])
+                if not demo_ready(address):
+                    raise HTTPException(409, "Приложение сейчас недоступно. Запустите демо снова.")
+                url = public_url(project.id, address, publish=True)
+            except DemoAccessError as error:
+                raise HTTPException(502, str(error)) from None
+            if url is None:
+                raise HTTPException(502, "ngrok не вернул внешний адрес демо.")
+            return {"url": url}
 
     @app.post("/api/projects/{project_id}/stages/{stage}/run", status_code=202)
     def run_stage(project_id: str, stage: str):
@@ -130,7 +169,8 @@ def create_app(workspace: Path, runner: Runner | None = None) -> FastAPI:
         stages = project.state["stages"]
         if any(stages[name]["status"] != "done" for name in needs[stage]):
             raise HTTPException(400, "Сначала завершите предыдущие этапы.")
-        guarded(lambda: runner.start(project, stage))
+        with demo_lock:
+            guarded(lambda: runner.start(project, stage))
         return overview(project)
 
     @app.post("/api/projects/{project_id}/cancel")
@@ -188,12 +228,14 @@ def create_app(workspace: Path, runner: Runner | None = None) -> FastAPI:
         project = find(project_id)
         if project.state["stages"]["propose"]["status"] != "done":
             raise HTTPException(400, "Сначала получите предложения.")
-        if any(record["status"] == "running" for record in project.state["stages"].values()):
-            raise HTTPException(400, "Дождитесь окончания текущего этапа.")
-        document = guarded(lambda: save_approval(project, decisions.capabilities))
-        runner.stop_demo(project)
-        project.reset_after("approve")
-        project.update("approve", status="done", error=None, started=now(), finished=now())
+        with demo_lock:
+            if any(record["status"] == "running" for record in project.state["stages"].values()):
+                raise HTTPException(400, "Дождитесь окончания текущего этапа.")
+            started = now()
+            document = guarded(lambda: save_approval(project, decisions.capabilities))
+            runner.stop_demo(project)
+            project.reset_after("approve")
+            project.update("approve", status="done", error=None, started=started, finished=now())
         return {"approved": sum(item["approved"] for item in document["capabilities"].values())}
 
     @app.get("/api/projects/{project_id}/package")
