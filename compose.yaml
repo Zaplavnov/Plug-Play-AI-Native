@@ -1,0 +1,93 @@
+name: pnp
+
+services:
+  panel:
+    build:
+      context: .
+      dockerfile: panel/Dockerfile
+    command: ["pnp-panel", "--workspace", "/workspace", "--host", "0.0.0.0", "--port", "8720"]
+    environment:
+      PNP_PANEL_WORKSPACE: /workspace
+      PNP_RUNTIME_URL: http://runtime:8717
+      PNP_NGROK_API_URL: ${PNP_NGROK_API_URL:-}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      OPENAI_MODEL: ${OPENAI_MODEL:-}
+      OPENAI_BASE_URL: ${OPENAI_BASE_URL:-}
+      OPENAI_REASONING_EFFORT: ${OPENAI_REASONING_EFFORT:-}
+      PNP_EMBEDDING_API_KEY: ${PNP_EMBEDDING_API_KEY:-}
+      PNP_EMBEDDING_BASE_URL: ${PNP_EMBEDDING_BASE_URL:-}
+      PNP_GITHUB_TOKEN: ${PNP_GITHUB_TOKEN:-}
+      PNP_DOCKER_NETWORK: pnp-platform
+      PNP_IN_CONTAINER: "1"
+      PNP_DEMO_HOST: host.docker.internal
+      PNP_DEMO_UPSTREAM_HOST: host.docker.internal
+    ports:
+      - "127.0.0.1:${PNP_PANEL_PORT:-8720}:8720"
+    volumes:
+      - ${PNP_WORKSPACE_PATH:-./workspace}:/workspace
+      # Trusted local development only: workflow stages build and run uploaded application code.
+      - /var/run/docker.sock:/var/run/docker.sock
+    user: "0:0"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    networks: [platform]
+    restart: unless-stopped
+    init: true
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8720/', timeout=2)"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+    security_opt: ["no-new-privileges:true"]
+
+  runtime:
+    build:
+      context: .
+      dockerfile: runtime/Dockerfile
+    environment:
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      OPENAI_MODEL: ${OPENAI_MODEL:-}
+      OPENAI_BASE_URL: ${OPENAI_BASE_URL:-}
+      OPENAI_REASONING_EFFORT: ${OPENAI_REASONING_EFFORT:-}
+      PNP_EMBEDDING_API_KEY: ${PNP_EMBEDDING_API_KEY:-}
+      PNP_EMBEDDING_BASE_URL: ${PNP_EMBEDDING_BASE_URL:-}
+    volumes:
+      - ${PNP_WORKSPACE_PATH:-./workspace}:/workspace
+    expose: ["8717"]
+    networks: [platform]
+    restart: unless-stopped
+    init: true
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8717/openapi.json', timeout=2)"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+    security_opt: ["no-new-privileges:true"]
+
+  chatmock:
+    profiles: ["chatmock"]
+    build:
+      context: https://github.com/The-Gleb/ChatMock.git#main
+      dockerfile_inline: |
+        FROM python:3.12-slim-trixie
+        WORKDIR /app
+        COPY pyproject.toml README.md /app/
+        COPY chatmock /app/chatmock
+        RUN pip install --no-cache-dir . && useradd -m -u 10001 chatmock && mkdir -p /auth && chown chatmock:chatmock /auth
+        USER chatmock
+        ENV CHATGPT_LOCAL_HOME=/auth PYTHONUNBUFFERED=1
+        CMD ["chatmock","serve","--host","0.0.0.0","--reasoning-effort","low","--reasoning-compat","legacy"]
+    ports:
+      - "127.0.0.1:${CHATMOCK_PORT:-8000}:8000"
+    volumes: ["chatmock_auth:/auth"]
+    networks: [platform]
+    restart: unless-stopped
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: ["ALL"]
+
+networks:
+  platform:
+    name: pnp-platform
+
+volumes:
+  chatmock_auth:

@@ -173,6 +173,16 @@ def test_runtime_configuration_points_at_the_application_container(repo, tmp_pat
     assert (work / "pnp" / "pnp-ai-react.tgz").exists() and not (work / "app" / "pnp").exists()
 
 
+def test_platform_demo_joins_the_shared_runtime_network_without_creating_a_runtime(repo):  # noqa: F811
+    checked = launch.check_plan(Snapshot(repo, "HEAD"), plan())
+    files = launch.render(checked, project="pnp-demo", host_port=5000, model_env={}, shared_runtime=True,
+                          runtime_network="pnp-platform")
+    document = json.loads(files["compose.json"])
+    assert set(document["services"]) == {"app"}
+    assert document["networks"]["default"] == {"name": "pnp-platform", "external": True}
+    assert document["services"]["app"]["ports"]
+
+
 def test_supervisor_gives_the_logs_to_the_model_and_tries_again(repo, tmp_path, monkeypatch):  # noqa: F811
     outcomes = iter([("build", "npm error Missing script: build"), None])
     monkeypatch.setattr(launch, "prepare", lambda *args, **kwargs: None)

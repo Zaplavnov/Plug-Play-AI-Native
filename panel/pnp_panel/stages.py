@@ -51,9 +51,9 @@ def commands(project: Project, stage: str, *, git_url: str | None = None, model:
     if stage == "launch":
         docs = ["--docs", str(project.file("docs"))] if project.file("docs").is_dir() else []
         return [stage_script("launch", repo, "--patch", out("assistant.patch"), "--config", out("pnp.yaml"),
-                             "--model", model, *demo, *docs)]
+                             "--model", model, "--app-id", project.id, *demo, *docs)]
     if stage == "stop":
-        return [stage_script("launch", "--down", *demo)]
+        return [stage_script("launch", "--down", "--app-id", project.id, *demo)]
     if stage == "evaluate":
         # Against the running demo: the tasks are rehearsed on it, then given to the assistant.
         launched = project.read_json("demo/launch.json")

@@ -193,7 +193,8 @@ def check_plan(snapshot, text):
     return plan
 
 
-def render(plan, *, project, host_port, model_env, api_host_port=None, dependencies=()):
+def render(plan, *, project, host_port, model_env, api_host_port=None, dependencies=(), shared_runtime=False,
+           runtime_network="pnp-platform"):
     """The files that run the plan: {path relative to the workdir: text}."""
     env = {**plan.env, "AI_RUNTIME_URL": f"http://runtime:{RUNTIME_PORT}"}
     modules = inside(plan.frontend) + "/node_modules/pnp-ai-react"
@@ -225,26 +226,31 @@ def render(plan, *, project, host_port, model_env, api_host_port=None, dependenc
             "app": {
                 "build": {"context": "./app", "dockerfile": "../pnp/Dockerfile", "additional_contexts": {"pnp": "./pnp"}},
                 "init": True,
-                "ports": sorted(f"127.0.0.1:{outside}:{port}" for port, outside
-                                in plan.published(host_port, api_host_port).items() if outside),
-                "depends_on": {"runtime": {"condition": "service_started"},
-                               **{service.name: {"condition": "service_healthy"} for service in plan.services}},
+                "ports": sorted(f"{ip}:{outside}:{port}" for port, outside
+                                in plan.published(host_port, api_host_port).items() if outside
+                                for ip in ((os.environ.get("PNP_DEMO_BIND_IP", "0.0.0.0"), "127.0.0.1")
+                                           if shared_runtime else ("127.0.0.1",))),
+                "networks": {"default": {"aliases": ["app"]}},
+                **({"depends_on": {service.name: {"condition": "service_healthy"} for service in plan.services}}
+                   if shared_runtime else {"depends_on": {"runtime": {"condition": "service_started"},
+                       **{service.name: {"condition": "service_healthy"} for service in plan.services}}}),
             },
             **{service.name: {
                 "image": SERVICES[service.kind][0],
                 "environment": service.env,
                 "healthcheck": {"test": ["CMD-SHELL", SERVICES[service.kind][1]], "interval": "3s", "retries": 40},
             } for service in plan.services},
-            "runtime": {
+            **({} if shared_runtime else {"runtime": {
                 "build": {"context": str(REPOSITORY / "runtime")},
                 # Names without values are taken from the launcher's environment: the key is not written to disk.
                 "environment": ["OPENAI_API_KEY", "PNP_EMBEDDING_API_KEY",
                                 *(f"{name}={value}" for name, value in model_env.items())],
                 "volumes": ["./config:/config:ro", "runtime-data:/data"],
                 "extra_hosts": ["host.docker.internal:host-gateway"],
-            },
+            }}),
         },
-        "volumes": {"runtime-data": {}},
+        "volumes": {} if shared_runtime else {"runtime-data": {}},
+        **({"networks": {"default": {"name": runtime_network, "external": True}}} if shared_runtime else {}),
     }
     return {
         "pnp/Dockerfile": "\n".join(dockerfile),
@@ -460,7 +466,7 @@ def repository_materials(snapshot: Snapshot, destination: Path) -> int:
     return count
 
 
-def prepare(snapshot, *, patch, config, widget, workdir, api_port, docs=False):
+def prepare(snapshot, *, patch, config, widget, workdir, api_port, docs=False, app_id=None, workspace_id=None):
     """The committed code with the assistant patch applied, and the runtime configuration for containers."""
     app = workdir / "app"
     shutil.rmtree(app, ignore_errors=True)
@@ -470,8 +476,12 @@ def prepare(snapshot, *, patch, config, widget, workdir, api_port, docs=False):
     subprocess.run(["tar", "-x", "-C", str(app)], input=archive, check=True, capture_output=True)
     # The archive has no .git. Pin Git to this work tree so it cannot discover the outer repository
     # and silently skip patch paths outside the archive's prefix in that repository.
+    patch_for_demo = patch
+    if app_id and workspace_id and app_id != workspace_id:
+        patch_for_demo = workdir / "assistant.demo.patch"
+        patch_for_demo.write_text(patch.read_text(encoding="utf-8").replace(workspace_id, app_id), encoding="utf-8")
     subprocess.run(["git", f"--git-dir={app.resolve() / '.git'}", f"--work-tree={app.resolve()}",
-                    "apply", str(patch.resolve())], cwd=app, check=True, capture_output=True, text=True)
+                    "apply", str(patch_for_demo.resolve())], cwd=app, check=True, capture_output=True, text=True)
     (workdir / "pnp").mkdir(exist_ok=True)
     shutil.copy(widget, workdir / "pnp" / "pnp-ai-react.tgz")
     (app / ".dockerignore").write_text("**/node_modules\n**/.venv\n.git\n", encoding="utf-8")
@@ -484,9 +494,15 @@ def prepare(snapshot, *, patch, config, widget, workdir, api_port, docs=False):
     # In the compose network the application is reached by its service name.
     document["application"]["base_url"] = f"http://app:{api_port}"
     document["server"] = {"host": "0.0.0.0", "port": RUNTIME_PORT}
-    document["storage"] = {"path": "/data/conversations.sqlite"}
-    document["audit"] = {"path": "/data/audit.jsonl"}
-    document["trace"] = {"path": "/data/trace.jsonl"}
+    if app_id:
+        shared = f"/workspace/{workspace_id or app_id}/demo/config"
+        document["storage"] = {"path": f"{shared}/conversations.sqlite"}
+        document["audit"] = {"path": f"{shared}/audit.jsonl"}
+        document["trace"] = {"path": f"{shared}/trace.jsonl"}
+    else:
+        document["storage"] = {"path": "/data/conversations.sqlite"}
+        document["audit"] = {"path": "/data/audit.jsonl"}
+        document["trace"] = {"path": "/data/trace.jsonl"}
     if docs:
         document["rag"] = {"index_path": "materials/rag.sqlite3", "docs_path": "materials/docs",
                            "embedding_model": EMBEDDING_MODEL}
@@ -498,7 +514,7 @@ def prepare(snapshot, *, patch, config, widget, workdir, api_port, docs=False):
 def launch(client, model, snapshot, *, patch, config, widget, workdir, host_port, model_env, attempts=4, log=print,
            docs=None,
            dependencies=(),
-           known=None):
+           known=None, app_id=None, runtime_network="pnp-platform"):
     """Plan, start, look at the result and repair until the demo answers. Returns the launch description.
 
     `known` is the plan of an earlier successful launch of this application: it is tried before the model
@@ -510,6 +526,7 @@ def launch(client, model, snapshot, *, patch, config, widget, workdir, host_port
     # Every workdir is its own compose project, so several demos run side by side.
     project = "pnp-demo-" + hashlib.sha1(str(workdir).encode()).hexdigest()[:10]
     prefix = proxy_prefix(patch.read_text(encoding="utf-8")) or "/ai"
+    demo_app_id = hashlib.sha256(f"pnp-demo:{app_id}".encode()).hexdigest()[:12] if app_id else None
     count = prepare_materials(docs, workdir / "config", prefix, snapshot=snapshot, log=log)
     if count:
         log(f"Материалы для ассистента проиндексированы. Фрагментов — {count}.")
@@ -525,7 +542,7 @@ def launch(client, model, snapshot, *, patch, config, widget, workdir, host_port
         plan = plan or explore(client, model, messages, lambda text: check_plan(snapshot, text),
                                snapshot=snapshot, max_rounds=20, label=f"План запуска, попытка {attempt}")
         prepare(snapshot, patch=patch, config=config, widget=widget, workdir=workdir, api_port=plan.api_port,
-                docs=count > 0)
+                docs=count > 0, app_id=demo_app_id, workspace_id=app_id)
         compose(workdir, "down", "--remove-orphans")
         port = plan.host_port(host_port)
         for _ in range(10):  # Docker frees the ports of the demo it just stopped a moment later
@@ -549,16 +566,18 @@ def launch(client, model, snapshot, *, patch, config, widget, workdir, host_port
             continue
         ports = plan.published(port, free_port())
         for name, text in render(plan, project=project, host_port=port, model_env=model_env, dependencies=dependencies,
-                                 api_host_port=ports[plan.api_port]).items():
+                                 api_host_port=ports[plan.api_port], shared_runtime=bool(app_id),
+                                 runtime_network=runtime_network).items():
             (workdir / name).write_text(text, encoding="utf-8")
         failure = start(workdir, plan, port, log=log, prefix=prefix)
         if failure is None:
             # A fixed port usually comes with the origin "localhost", so open the page under that name.
             host = "localhost" if port == plan.ui_port and plan.browser_ports else "127.0.0.1"
+            container_host = "host.docker.internal" if os.environ.get("PNP_IN_CONTAINER") else "127.0.0.1"
             return {"status": "running", "url": f"http://{host}:{port}{plan.ui_path}",
-                    "api_url": f"http://127.0.0.1:{ports[plan.api_port]}",
+                    "api_url": f"http://{container_host}:{ports[plan.api_port]}",
                     # The assistant as the page reaches it: the evaluation checks the chat through this address.
-                    "assistant_url": f"http://127.0.0.1:{port}{prefix}", "attempts": attempt,
+                    "assistant_url": f"http://{container_host}:{port}{prefix}", "attempts": attempt,
                     "plan": plan.model_dump(), "repairs": repairs, "notes": plan.notes}
         stage, logs = failure
         log(f"Попытка {attempt} не удалась ({stage}):\n{tail(logs, 15)}")
@@ -608,6 +627,8 @@ def main():
     parser.add_argument("--widget", type=Path, help="Prebuilt pnp-ai-react-*.tgz; otherwise build sdk/ in Docker.")
     parser.add_argument("--workdir", type=Path, required=True, help="Where the demo is assembled, outside the checkout.")
     parser.add_argument("--port", type=int, default=0, help="Port of the demo on this machine; a free one by default.")
+    parser.add_argument("--app-id", help="Use the platform shared Runtime for this application ID.")
+    parser.add_argument("--runtime-network", default=os.environ.get("PNP_DOCKER_NETWORK", "pnp-platform"))
     parser.add_argument("--attempts", type=int, default=4)
     parser.add_argument("--model", default=os.environ.get("OPENAI_MODEL"))
     parser.add_argument("--down", action="store_true", help="Stop the demo of this workdir.")
@@ -618,10 +639,22 @@ def main():
         if args.down:
             stopped = compose(workdir, "down", "--remove-orphans", "--volumes")
             (workdir / "launch.json").unlink(missing_ok=True)
+            (workdir / "active.json").unlink(missing_ok=True)
+            app_id = args.app_id
+            if app_id:
+                demo_app_id = hashlib.sha256(f"pnp-demo:{app_id}".encode()).hexdigest()[:12]
+                (workdir.parent.parent / "demos" / demo_app_id / "active.json").unlink(missing_ok=True)
             log(stopped.stderr.strip() or "Демо остановлено.")
             return stopped.returncode
         if not (args.repo and args.patch and args.config):
             parser.error("Specify the checkout, --patch and --config.")
+        if args.app_id and not re.fullmatch(r"[0-9a-f]{12}", args.app_id):
+            parser.error("--app-id must be the 12 character hexadecimal platform ID.")
+        if args.app_id and not os.environ.get("PNP_DEMO_BIND_IP"):
+            try:
+                os.environ["PNP_DEMO_BIND_IP"] = socket.gethostbyname("host.docker.internal")
+            except OSError as error:
+                raise ValueError("не удалось определить gateway Docker host.docker.internal") from error
         if not args.model:
             parser.error("Specify --model or set OPENAI_MODEL.")
         repo = Path(os.fsdecode(git(args.repo, "rev-parse", "--show-toplevel")).strip()).resolve()
@@ -638,6 +671,9 @@ def main():
                 raise ValueError(f"не найден плагин Docker {plugin}; установите его на сервере панели")
         workdir.mkdir(parents=True, exist_ok=True)
         (workdir / "launch.json").unlink(missing_ok=True)
+        if args.app_id:
+            demo_app_id = hashlib.sha256(f"pnp-demo:{args.app_id}".encode()).hexdigest()[:12]
+            (workdir.parent.parent / "demos" / demo_app_id / "active.json").unlink(missing_ok=True)
         widget = args.widget or workdir / "pnp-ai-react.tgz"
         if not args.widget:
             log("Сборка виджета в Docker…")
@@ -665,13 +701,24 @@ def main():
                                 widget=widget, workdir=workdir, host_port=args.port or free_port(),
                                 model_env=model_env, attempts=args.attempts, log=log, dependencies=needed,
                                 docs=args.docs,
-                                known=json.loads(kept.read_text(encoding="utf-8")) if kept.exists() else None)
+                                known=json.loads(kept.read_text(encoding="utf-8")) if kept.exists() else None,
+                                app_id=args.app_id, runtime_network=args.runtime_network)
         except ValueError as error:
             remember(workdir, started, started=False, error=str(error))
             raise
         remember(workdir, started, started=True, attempts=result["attempts"],
                  failed_at=[repair["stage"] for repair in result["repairs"]])
         (workdir / "launch.json").write_text(json.dumps(result, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        if args.app_id:
+            demo_app_id = hashlib.sha256(f"pnp-demo:{args.app_id}".encode()).hexdigest()[:12]
+            workspace = workdir.parent.parent
+            registration = workspace / "demos" / demo_app_id
+            registration.mkdir(parents=True, exist_ok=True)
+            (registration / "active.json").write_text(json.dumps({
+                "status": "running", "app_id": demo_app_id,
+                "config": str(workdir / "config" / "pnp.yaml"),
+                "docs": str(workdir / "config" / "materials" / "docs"),
+            }) + "\n", encoding="utf-8")
         kept.write_text(json.dumps(result["plan"], ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         document = published_openapi(result["api_url"])
         if document:

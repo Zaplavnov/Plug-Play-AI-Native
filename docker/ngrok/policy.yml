@@ -1,0 +1,11 @@
+on_http_request:
+  - actions:
+      - type: oauth
+        config:
+          provider: google
+  - expressions:
+      - "!actions.ngrok.oauth.identity.email.endsWith('@__NGROK_ALLOWED_DOMAIN__')"
+    actions:
+      - type: deny
+        config:
+          status_code: 403

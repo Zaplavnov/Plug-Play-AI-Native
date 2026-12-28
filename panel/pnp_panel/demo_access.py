@@ -1,6 +1,7 @@
 """Publish a running demo on its own origin through the local ngrok agent."""
 
 import json
+import os
 from contextlib import closing
 from http.client import HTTPConnection, HTTPException
 from urllib.parse import urlsplit, urlunsplit
@@ -20,7 +21,8 @@ def demo_address(url):
 
 def demo_ready(address, assistant_path="/ai"):
     try:
-        with closing(HTTPConnection("127.0.0.1", address.port, timeout=1)) as connection:
+        host = os.environ.get("PNP_DEMO_HOST", "127.0.0.1")
+        with closing(HTTPConnection(host, address.port, timeout=1)) as connection:
             connection.request("GET", f"{assistant_path}/health")
             response = connection.getresponse()
             content_type = response.headers.get_content_type()
@@ -33,8 +35,11 @@ def demo_ready(address, assistant_path="/ai"):
 
 
 def agent_request(method, path, payload=None):
+    api = urlsplit(os.environ.get("PNP_NGROK_API_URL", "http://127.0.0.1:4040"))
+    if api.scheme != "http" or not api.hostname or api.port is None:
+        raise DemoAccessError("PNP_NGROK_API_URL должен быть HTTP адресом с портом.")
     try:
-        with closing(HTTPConnection("127.0.0.1", 4040, timeout=8 if payload else 1)) as connection:
+        with closing(HTTPConnection(api.hostname, api.port, timeout=8 if payload else 1)) as connection:
             if payload is None:
                 connection.request(method, path)
             else:
@@ -42,7 +47,7 @@ def agent_request(method, path, payload=None):
             response = connection.getresponse()
             body = response.read()
     except (OSError, HTTPException) as error:
-        raise DemoAccessError("Локальный API ngrok недоступен на порту 4040.") from error
+        raise DemoAccessError(f"API ngrok недоступен по адресу {api.hostname}:{api.port}.") from error
     if response.status in {204, 404}:
         return None
     try:
@@ -62,7 +67,8 @@ def endpoint_name(project_id):
 def public_url(project_id, address, *, publish=False):
     name = endpoint_name(project_id)
     path = f"/api/endpoints/{name}"
-    upstream = f"http://127.0.0.1:{address.port}"
+    upstream_host = os.environ.get("PNP_DEMO_UPSTREAM_HOST", "127.0.0.1")
+    upstream = f"http://{upstream_host}:{address.port}"
     endpoint = agent_request("GET", path)
     if publish and (endpoint is None or endpoint["upstream"]["url"] != upstream):
         if endpoint is not None:
@@ -70,10 +76,16 @@ def public_url(project_id, address, *, publish=False):
         agent_request("POST", "/api/endpoints", {
             "name": name,
             "upstream": {"url": upstream},
-            "traffic_policy": {"on_http_request": [{"actions": [{
-                "type": "add-headers",
-                "config": {"headers": {"host": f"{address.hostname}:{address.port}"}},
-            }]}]},
+            "traffic_policy": {"on_http_request": [
+                {"actions": [{"type": "oauth", "config": {"provider": "google"}}]},
+                *([{"expressions": [
+                    f"!actions.ngrok.oauth.identity.email.endsWith('@{os.environ['NGROK_ALLOWED_DOMAIN']}')"
+                ], "actions": [{"type": "deny", "config": {"status_code": 403}}]}]
+                  if os.environ.get("NGROK_ALLOWED_DOMAIN") else []),
+                {"actions": [{"type": "add-headers", "config": {
+                    "headers": {"host": f"{upstream_host}:{address.port}"}
+                }}]},
+            ]},
         })
         endpoint = agent_request("GET", path)
     if endpoint is None or endpoint["upstream"]["url"] != upstream:

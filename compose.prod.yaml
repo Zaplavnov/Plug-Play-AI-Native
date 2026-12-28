@@ -1,0 +1,40 @@
+services:
+  runtime:
+    restart: always
+
+  ngrok:
+    image: ngrok/ngrok:3
+    entrypoint: ["/bin/sh", "/etc/ngrok/start.sh"]
+    volumes:
+      - ./docker/ngrok/policy.yml:/etc/ngrok/policy.yml:ro
+      - ./docker/ngrok/start.sh:/etc/ngrok/start.sh:ro
+    environment:
+      NGROK_AUTHTOKEN: ${NGROK_AUTHTOKEN:?Set NGROK_AUTHTOKEN for production}
+      NGROK_DOMAIN: ${NGROK_DOMAIN:?Set a reserved NGROK_DOMAIN for production}
+      NGROK_ALLOWED_DOMAIN: ${NGROK_ALLOWED_DOMAIN:?Set NGROK_ALLOWED_DOMAIN for production}
+    expose: ["4040"]
+    networks: [ngrok-control]
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    restart: always
+
+  panel:
+    ports: !override
+      - "8720:8720"
+    environment:
+      PNP_NGROK_API_URL: http://ngrok:4040
+      NGROK_ALLOWED_DOMAIN: ${NGROK_ALLOWED_DOMAIN:?Set NGROK_ALLOWED_DOMAIN for production}
+    # Docker socket remains necessary for the current launch/evaluate workflow.
+    # This profile is for trusted operators only; OAuth does not make arbitrary builds safe.
+    restart: always
+    networks:
+      - platform
+      - ngrok-control
+
+  chatmock:
+    profiles: ["chatmock"]
+
+networks:
+  ngrok-control:
+    internal: true
+

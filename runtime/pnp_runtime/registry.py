@@ -81,6 +81,18 @@ def workspace_application(workspace: Path, app_id: str) -> RegistryApplication:
     """Read the atomic registration of a project without restarting the runtime."""
     if not re.fullmatch(r"[0-9a-f]{12}", app_id):
         raise KeyError(app_id)
+    active_demo = workspace / "demos" / app_id / "active.json"
+    if active_demo.is_file():
+        marker = json.loads(active_demo.read_text(encoding="utf-8"))
+        if marker.get("status") != "running" or marker.get("app_id") != app_id:
+            raise ConfigError("demo application is not active")
+        config = Path(marker.get("config", "")).resolve()
+        docs = Path(marker.get("docs", "")).resolve()
+        if not config.is_relative_to(workspace.resolve()) or not docs.is_relative_to(workspace.resolve()):
+            raise ConfigError("demo registration paths must stay inside workspace")
+        if not config.is_file():
+            raise ConfigError("demo configuration is missing")
+        return RegistryApplication(config, docs, rag_id=f"{app_id}:demo")
     root = workspace / app_id
     state = json.loads((root / "state.json").read_text(encoding="utf-8"))
     registration = state.get("runtime_registration")
