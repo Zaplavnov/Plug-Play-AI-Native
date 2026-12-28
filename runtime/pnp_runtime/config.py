@@ -61,6 +61,12 @@ class Trace(Section):
     content: bool = False
 
 
+class Rag(Section):
+    index_path: Path
+    docs_path: Path
+    embedding_model: str = "text-embedding-3-small"
+
+
 class Limits(Section):
     model_calls: int = Field(default=12, ge=1)
     tool_calls: int = Field(default=20, ge=1)
@@ -76,6 +82,7 @@ class Config(Section):
     storage: Storage = Storage()
     audit: Audit = Audit()
     trace: Trace = Trace()
+    rag: Rag | None = None
     # Development only: run a package that has not passed pnp-approve.
     allow_unapproved: bool = False
 
@@ -84,7 +91,7 @@ class ConfigError(ValueError):
     """The configuration cannot be used to start the runtime."""
 
 
-def load_config(path: str | Path | None = None) -> Config:
+def load_config(path: str | Path | None = None, *, prefer_file_model: bool = False) -> Config:
     path = Path(path or os.environ.get("PNP_CONFIG") or "pnp.yaml")
     if not path.is_file():
         raise ConfigError(f"configuration file not found: {path}")
@@ -96,8 +103,13 @@ def load_config(path: str | Path | None = None) -> Config:
         config.audit.path = (path.parent / config.audit.path).resolve()
     if config.trace.path:
         config.trace.path = (path.parent / config.trace.path).resolve()
-    config.model.name = os.environ.get("OPENAI_MODEL") or config.model.name
-    config.model.base_url = os.environ.get("OPENAI_BASE_URL") or config.model.base_url
+    if config.rag:
+        config.rag.index_path = (path.parent / config.rag.index_path).resolve()
+        config.rag.docs_path = (path.parent / config.rag.docs_path).resolve()
+    for field, variable in (("name", "OPENAI_MODEL"), ("base_url", "OPENAI_BASE_URL")):
+        configured = getattr(config.model, field)
+        if not (prefer_file_model and configured):
+            setattr(config.model, field, os.environ.get(variable) or configured)
     if not config.model.name:
         raise ConfigError("set model.name in the configuration or OPENAI_MODEL")
     return config

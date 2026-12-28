@@ -6,15 +6,23 @@ import re
 import shutil
 import subprocess
 import threading
+import unicodedata
 import uuid
 import zipfile
 from datetime import datetime, timezone
 from pathlib import Path
 
 # The workflow in the order the developer goes through it.
-STAGES = ("source", "survey", "propose", "approve", "generate", "patch", "launch", "evaluate")
+STAGES = ("source", "survey", "propose", "approve", "generate", "patch", "launch", "evaluate", "publish")
 MAX_ARCHIVE_BYTES = 200 * 1024 * 1024
 GIT_URL = re.compile(r"^https://[A-Za-z0-9.-]+(:\d+)?/[A-Za-z0-9._~/-]+$")
+DOC_NAME = re.compile(r'[^\\/:*?"<>|\x00-\x1f\x7f]+\.md', re.IGNORECASE)
+WINDOWS_RESERVED = {"CON", "PRN", "AUX", "NUL", *(f"{port}{digit}" for port in ("COM", "LPT")
+                    for digit in "123456789¹²³")}
+MAX_DOCUMENTS = 20
+MAX_DOCUMENT_BYTES = 2 * 1024 * 1024
+DESCRIPTION_PATH = "docs/description/description.md"
+MAX_DESCRIPTION_CHARS = 20_000
 
 
 class ProjectError(ValueError):
@@ -51,12 +59,25 @@ class Project:
     def log(self, stage: str) -> Path:
         return self.root / "logs" / f"{stage}.log"
 
+    def save_materials(self, documents: list[tuple[str, bytes]], description: str | None) -> None:
+        docs = self.file("docs")
+        if documents or (description and description.strip()):
+            docs.mkdir(exist_ok=True)
+        for name, content in documents:
+            (docs / (Path(name).stem + ".md")).write_bytes(content)
+        if description and description.strip():
+            path = self.file(DESCRIPTION_PATH)
+            path.parent.mkdir(exist_ok=True)
+            path.write_text("# Описание приложения\n\n" + description.strip() + "\n", encoding="utf-8")
+
     def read_json(self, name: str):
         return json.loads(self.file(name).read_text(encoding="utf-8"))
 
     @property
     def state(self) -> dict:
         state = json.loads(self.file("state.json").read_text(encoding="utf-8"))
+        # Existing project directory names are stable identifiers too.
+        state.setdefault("app_id", self.id)
         for stage in STAGES:  # a project created before a stage existed
             record = state["stages"].setdefault(
                 stage, {"status": "pending", "error": None, "started": None, "finished": None}
@@ -106,9 +127,41 @@ class Project:
             self.update(later, status="pending", error=None, started=None, finished=None)
 
 
+def validate_materials(documents: list[tuple[str, bytes]], description: str | None) -> list[tuple[str, bytes]]:
+    if len(documents) > MAX_DOCUMENTS:
+        raise ProjectError(f"Можно загрузить не больше {MAX_DOCUMENTS} Markdown-файлов.")
+    safe: list[tuple[str, bytes]] = []
+    seen: set[str] = set()
+    total = 0
+    for name, content in documents:
+        if not name:
+            continue
+        name = unicodedata.normalize("NFC", name)
+        if len(name.encode("utf-8")) > 240 or not DOC_NAME.fullmatch(name):
+            raise ProjectError(f"Недопустимое имя Markdown-файла: {name}")
+        if name.split(".", 1)[0].rstrip().upper() in WINDOWS_RESERVED:
+            raise ProjectError(f"Недопустимое имя Markdown-файла: {name}")
+        if name.casefold() in seen:
+            raise ProjectError(f"Повторяется имя Markdown-файла: {name}")
+        seen.add(name.casefold())
+        if len(content) > MAX_DOCUMENT_BYTES:
+            raise ProjectError(f"Файл {name} больше 2 МБ.")
+        total += len(content)
+        try:
+            content = content.decode("utf-8-sig").encode("utf-8")
+        except UnicodeDecodeError as error:
+            raise ProjectError(f"Файл {name} должен быть в UTF-8.") from error
+        safe.append((name, content))
+    if total > 10 * 1024 * 1024:
+        raise ProjectError("Общий размер Markdown-файлов больше 10 МБ.")
+    if description and len(description) > MAX_DESCRIPTION_CHARS:
+        raise ProjectError("Описание больше 20 000 символов.")
+    return safe
+
+
 class Projects:
     def __init__(self, workspace: Path):
-        self.workspace = workspace
+        self.workspace = workspace.resolve()
         workspace.mkdir(parents=True, exist_ok=True)
         # A stage that was running when the panel stopped did not finish.
         for project in self.all():
@@ -131,7 +184,7 @@ class Projects:
         (root / "logs").mkdir(parents=True)
         stages = {stage: {"status": "pending", "error": None, "started": None, "finished": None} for stage in STAGES}
         (root / "state.json").write_text(
-            json.dumps({"id": root.name, "name": name, "source": source, "created": now(), "stages": stages},
+            json.dumps({"id": root.name, "app_id": root.name, "name": name, "source": source, "created": now(), "stages": stages},
                        ensure_ascii=False), encoding="utf-8")
         return Project(root)
 

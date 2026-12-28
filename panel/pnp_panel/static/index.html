@@ -77,11 +77,15 @@
   <aside>
     <div class="card">
       <h2>Новое приложение</h2>
-      <p class="muted">Дайте код приложения: ссылку на публичный Git-репозиторий или zip-архив.</p>
+      <p class="muted">Укажите код приложения. Документация из репозитория, приложенные Markdown-файлы и описание будут доступны ассистенту и пользователям демо.</p>
       <form id="create">
         <input type="text" name="git_url" placeholder="https://github.com/owner/name" autocomplete="off">
         <p class="muted" style="text-align:center">или</p>
         <input type="file" name="archive" accept=".zip">
+        <label class="muted" for="documents">Документы для демо (необязательно, Markdown .md)</label>
+        <input id="documents" type="file" name="documents" accept=".md,text/markdown" multiple>
+        <label class="muted" for="description">Описание для демо (необязательно)</label>
+        <textarea id="description" name="description" rows="4" placeholder="Что важно знать об этом приложении?"></textarea>
         <div class="row"><button type="submit">Подключить</button></div>
         <div id="create-error"></div>
       </form>
@@ -111,9 +115,9 @@
 <script>
 const TITLES = {source: 'Код приложения', survey: 'Разведка: действия API', propose: 'Предложения для ассистента',
                 approve: 'Одобрение', generate: 'Инструменты и конфигурация', patch: 'Патч для приложения',
-                launch: 'Запуск демо', evaluate: 'Оценка ассистента'};
+                launch: 'Запуск демо', evaluate: 'Оценка ассистента', publish: 'Публикация интеграции'};
 const SHORT = {source: 'Код', survey: 'Разведка', propose: 'Предложения', approve: 'Одобрение', generate: 'Инструменты',
-               patch: 'Патч', launch: 'Демо', evaluate: 'Оценка'};
+               patch: 'Патч', launch: 'Демо', evaluate: 'Оценка', publish: 'Публикация'};
 const STATUS = {pending: 'не начат', running: 'выполняется…', done: 'готово', failed: 'ошибка'};
 let current = location.hash.slice(1) || null;   // id of the open project, kept in the address
 let listed = '';         // signature of the drawn project list
@@ -359,7 +363,8 @@ function launchBody(project, busy) {
 async function draw(project) {
   const stages = project.stages, busy = Object.values(stages).some((record) => record.status === 'running');
   const done = (stage) => stages[stage].status === 'done';
-  const body = {source: [el('p', {className: 'muted', textContent: project.source})], survey: [], propose: [], approve: [], generate: [], patch: [], launch: [], evaluate: []};
+  const materials = project.summary.materials || {documents: [], has_description: false};
+  const body = {source: [el('p', {className: 'muted', textContent: project.source})], survey: [], propose: [], approve: [], generate: [], patch: [], launch: [], evaluate: [], publish: []};
   for (const stage of Object.keys(body)) if (stages[stage].status === 'running') {
     const cancel = el('button', {className: 'link', textContent: 'Остановить этап'});
     cancel.onclick = () => act(cancel, () => api(`/api/projects/${project.id}/cancel`, {method: 'POST'}));
@@ -397,6 +402,7 @@ async function draw(project) {
   body.evaluate.push(el('div', {className: 'row'}, runButton(project, 'evaluate', done('evaluate') ? 'Оценить заново' : 'Оценить ассистента', running && !busy), thrice,
     running ? null : el('span', {className: 'muted', textContent: 'Нужно запущенное демо.'})));
   if (project.summary.evaluate) body.evaluate.push(...evaluateBody(project));
+  if (done('patch')) body.publish.push(publicationForm(project, busy));
 
   const remove = el('button', {className: 'link', textContent: 'Удалить приложение'});
   remove.onclick = () => { if (confirm(`Удалить «${project.name}» и все его результаты?`)) act(remove, async () => {
@@ -414,10 +420,13 @@ async function draw(project) {
     evaluate: summary.evaluate && `решено задач: ${solved(summary.evaluate)} из ${summary.evaluate.tasks}`,
   };
   // The step the developer should act on: the first one that is not done and can be started.
-  const order = ['source', 'survey', 'propose', 'approve', 'generate', 'patch', 'launch', 'evaluate'];
+  const order = ['source', 'survey', 'propose', 'approve', 'generate', 'patch', 'launch', 'evaluate', 'publish'];
   const next = order.find((stage) => !done(stage)) || null;
   document.getElementById('main').replaceChildren(
     el('div', {className: 'row'}, el('h2', {textContent: project.name, style: 'margin:0;font-size:20px'}), remove),
+    ...(materials.documents.length ? [el('p', {className: 'muted', style: 'overflow-wrap:anywhere',
+      textContent: `Документы для демо — ${materials.documents.join(', ')}`})] : []),
+    ...(materials.has_description ? [el('p', {className: 'muted', textContent: 'Описание для демо добавлено.'})] : []),
     stepper(project, next),
     ...order.map((stage, index) => stageCard(index + 1, stage, stages[stage], body[stage], brief[stage], stage === next, project.server_time)),
     qualityCard(project.report));
@@ -455,6 +464,50 @@ function qualityCard(report) {
 }
 
 const solved = (evaluation) => evaluation.results.filter((result) => result.passed).length;
+
+function publicationForm(project, busy) {
+  const route = `/api/projects/${project.id}/publication`;
+  const open = el('button', {textContent: 'Параметры публикации'});
+  const panel = el('div', {}, open);
+  const existingPull = project.pull_request;
+  if (existingPull) {
+    panel.append(' ', el('a', {href: existingPull.url, textContent: `PR #${existingPull.number} · ${existingPull.status}`}));
+  }
+  open.onclick = async () => {
+    open.disabled = true;
+    try {
+      const info = await api(route);
+      const target = el('p', {textContent: info.repository
+        ? `${info.repository} · ${info.branch ?? 'ветка не определена'}`
+        : 'Скачайте патч для ручной интеграции.'});
+      const patch = download(project, 'assistant.patch', 'Скачать патч');
+      const metadata = download(project, 'assistant.patch.json', 'Скачать список зависимостей и настроек');
+      const diff = el('details', {}, el('summary', {textContent: 'Предпросмотр патча'}),
+        el('p', {textContent: info.files.join(', ')}),
+        el('pre', {textContent: await api(`/api/projects/${project.id}/files/assistant.patch`)}));
+      const input = el('input', {type: 'url', placeholder: 'https://app.example.com',
+        value: info.runtime_registration?.api_url ?? ''});
+      const button = el('button', {textContent: info.repository ? 'Создать Pull Request' : 'Подключить к Runtime'});
+      button.disabled = Boolean(info.reason || busy);
+      const label = el('label', {}, 'Серверный адрес API приложения ', input);
+      const result = el('p', {textContent: info.reason ?? ''});
+      const pull = info.pull_request;
+      if (pull) result.append(' ', el('a', {href: pull.url, textContent: `PR #${pull.number} · ${pull.status}`}));
+      if (!pull && info.runtime_registration) result.append(' Приложение подключено к Runtime.');
+      button.onclick = () => {
+        opened.publish = true;
+        return act(button, () => api(route, {
+          method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({api_url: input.value}),
+        }));
+      };
+      panel.replaceChildren(target, patch, ' · ', metadata, diff, label, button, result);
+    } catch (error) {
+      open.after(errorBox(error.message));
+      open.disabled = false;
+    }
+  };
+  return panel;
+}
 
 function evaluateBody(project) {
   const evaluation = project.summary.evaluate;

@@ -1,6 +1,7 @@
 """Stage 6, launch: run the application with the assistant in Docker for a demo.
 
     launch.py /path/to/checkout --patch assistant.patch --config pnp.yaml --workdir DIR --model MODEL
+              [--docs DIR]
     launch.py --workdir DIR --down
 
 The model reads the repository and writes a run plan: how to install, build and start the application.
@@ -25,9 +26,10 @@ import tempfile
 import time
 import urllib.error
 import urllib.request
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Literal
 
+import httpx
 import yaml
 from openai import OpenAI, OpenAIError
 from pydantic import Field
@@ -35,10 +37,12 @@ from pydantic import Field
 from discover import Record, Snapshot, git
 from llm import explore
 from patch import proxy_prefix
+from pnp_runtime.rag import SINGLE_APP_RAG_ID, index_documents
 
 REPOSITORY = Path(__file__).resolve().parents[1]
 RUNTIME_PORT = 8717
 BASE_TAG = "pnp-demo-base"
+EMBEDDING_MODEL = "text-embedding-3-small"
 # Lines of a plain-progress build that start a step, such as `#12 [app 5/9] RUN npm ci`.
 STEP = re.compile(r"#\d+ \[[^\]]+\] (RUN|COPY|FROM) ")
 # One image for the stacks the workflow supports: Node for the UI, Python through uv for a Python backend.
@@ -234,7 +238,8 @@ def render(plan, *, project, host_port, model_env, api_host_port=None, dependenc
             "runtime": {
                 "build": {"context": str(REPOSITORY / "runtime")},
                 # Names without values are taken from the launcher's environment: the key is not written to disk.
-                "environment": ["OPENAI_API_KEY", *(f"{name}={value}" for name, value in model_env.items())],
+                "environment": ["OPENAI_API_KEY", "PNP_EMBEDDING_API_KEY",
+                                *(f"{name}={value}" for name, value in model_env.items())],
                 "volumes": ["./config:/config:ro", "runtime-data:/data"],
                 "extra_hosts": ["host.docker.internal:host-gateway"],
             },
@@ -371,7 +376,91 @@ def pack_widget(target):
         (output / "pnp-ai-react.tgz").replace(target)
 
 
-def prepare(snapshot, *, patch, config, widget, workdir, api_port):
+def prepare_materials(source: Path | None, config: Path, prefix: str, *, snapshot=None, log=print) -> int:
+    """Build a complete replacement before publishing the docs and their index together."""
+    if source is not None:
+        source = source.resolve(strict=True)
+        if not source.is_dir():
+            raise ValueError(f"Папка документов не найдена: {source}")
+        if config.resolve().is_relative_to(source):
+            raise ValueError("Рабочая конфигурация демо должна находиться вне папки документов.")
+    config.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix=".materials-", dir=config) as directory:
+        staging = Path(directory)
+        prepared = staging / "new"
+        docs = prepared / "docs"
+        docs.mkdir(parents=True)
+        attachments = 0
+        for path in sorted(source.rglob("*")) if source is not None else ():
+            if path.suffix.lower() != ".md" or not path.is_file():
+                continue
+            if not path.resolve().is_relative_to(source):
+                raise ValueError(f"Путь документа выходит за пределы папки: {path.relative_to(source)}")
+            # Keep uploaded files and repository snapshots on distinct source paths.
+            target = docs / "uploads" / path.relative_to(source).with_suffix(".md")
+            if target.exists():
+                raise ValueError(f"Совпадают имена Markdown-файлов: {path.relative_to(source)}")
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(path, target)
+            attachments += 1
+        discovered = repository_materials(snapshot, docs) if snapshot is not None else 0
+        if not (discovered or attachments):
+            return 0
+        log(f"Документы для поиска — {discovered} из репозитория, {attachments} из материалов проекта.")
+        try:
+            count = index_documents(prepared / "rag.sqlite3", SINGLE_APP_RAG_ID, docs,
+                                    EMBEDDING_MODEL, f"{prefix}/docs")
+        except httpx.HTTPError as error:
+            raise ValueError("Сервис эмбеддингов недоступен. Проверьте PNP_EMBEDDING_BASE_URL "
+                             "и PNP_EMBEDDING_API_KEY.") from error
+        if not count:
+            raise ValueError("В материалах проекта нет текста для индексации.")
+        current = config / "materials"
+        previous = staging / "previous"
+        if current.exists():
+            current.replace(previous)
+        try:
+            prepared.replace(current)
+        except OSError:
+            if previous.exists():
+                previous.replace(current)
+            raise
+    return count
+
+
+def repository_materials(snapshot: Snapshot, destination: Path) -> int:
+    """Copy documentation from the selected commit, independently of the worktree."""
+    extensions = {".md", ".markdown", ".rst", ".adoc"}
+    names = {"readme", "changelog", "contributing", "faq", "manual", "guide", "usage"}
+    excluded = {"node_modules", "vendor", "vendors", "third_party", "third-party", "dist", "build",
+                "target", "coverage", "site-packages"}
+    count = 0
+    for name, oid in snapshot.blobs.items():
+        path = PurePosixPath(name)
+        if path.is_absolute() or any(part.startswith(".") or part.casefold() in excluded for part in path.parts):
+            continue
+        suffix = path.suffix.casefold()
+        named_doc = path.stem.casefold() in names and suffix in {"", ".txt"}
+        text_doc = suffix == ".txt" and any(part.casefold() in {"docs", "documentation", "manual"}
+                                            for part in path.parts[:-1])
+        if suffix not in extensions and not (named_doc or text_doc):
+            continue
+        try:
+            text = git(snapshot.repo, "cat-file", "blob", oid).decode("utf-8-sig")
+        except UnicodeDecodeError:
+            continue
+        if "\x00" in text or not text.strip():
+            continue
+        count += 1
+        # A generated filename keeps case collisions and platform-specific names harmless.
+        label = re.sub(r'[^\w. -]', "_", path.stem)[:60].strip(" .") or "document"
+        target = destination / "repository" / f"{count:03d}-{label}.md"
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(text, encoding="utf-8")
+    return count
+
+
+def prepare(snapshot, *, patch, config, widget, workdir, api_port, docs=False):
     """The committed code with the assistant patch applied, and the runtime configuration for containers."""
     app = workdir / "app"
     shutil.rmtree(app, ignore_errors=True)
@@ -398,10 +487,16 @@ def prepare(snapshot, *, patch, config, widget, workdir, api_port):
     document["storage"] = {"path": "/data/conversations.sqlite"}
     document["audit"] = {"path": "/data/audit.jsonl"}
     document["trace"] = {"path": "/data/trace.jsonl"}
+    if docs:
+        document["rag"] = {"index_path": "materials/rag.sqlite3", "docs_path": "materials/docs",
+                           "embedding_model": EMBEDDING_MODEL}
+    else:
+        document.pop("rag", None)
     (target / "pnp.yaml").write_text(yaml.safe_dump(document, allow_unicode=True, sort_keys=False), encoding="utf-8")
 
 
 def launch(client, model, snapshot, *, patch, config, widget, workdir, host_port, model_env, attempts=4, log=print,
+           docs=None,
            dependencies=(),
            known=None):
     """Plan, start, look at the result and repair until the demo answers. Returns the launch description.
@@ -414,6 +509,10 @@ def launch(client, model, snapshot, *, patch, config, widget, workdir, host_port
                                             f"перед сборкой:\n{patch.read_text(encoding='utf-8')[:8000]}"}]
     # Every workdir is its own compose project, so several demos run side by side.
     project = "pnp-demo-" + hashlib.sha1(str(workdir).encode()).hexdigest()[:10]
+    prefix = proxy_prefix(patch.read_text(encoding="utf-8")) or "/ai"
+    count = prepare_materials(docs, workdir / "config", prefix, snapshot=snapshot, log=log)
+    if count:
+        log(f"Материалы для ассистента проиндексированы. Фрагментов — {count}.")
     repairs = []
     for attempt in range(1, attempts + 1):
         plan = None
@@ -425,7 +524,8 @@ def launch(client, model, snapshot, *, patch, config, widget, workdir, host_port
                 pass  # the code changed since; plan anew
         plan = plan or explore(client, model, messages, lambda text: check_plan(snapshot, text),
                                snapshot=snapshot, max_rounds=20, label=f"План запуска, попытка {attempt}")
-        prepare(snapshot, patch=patch, config=config, widget=widget, workdir=workdir, api_port=plan.api_port)
+        prepare(snapshot, patch=patch, config=config, widget=widget, workdir=workdir, api_port=plan.api_port,
+                docs=count > 0)
         compose(workdir, "down", "--remove-orphans")
         port = plan.host_port(host_port)
         for _ in range(10):  # Docker frees the ports of the demo it just stopped a moment later
@@ -451,7 +551,6 @@ def launch(client, model, snapshot, *, patch, config, widget, workdir, host_port
         for name, text in render(plan, project=project, host_port=port, model_env=model_env, dependencies=dependencies,
                                  api_host_port=ports[plan.api_port]).items():
             (workdir / name).write_text(text, encoding="utf-8")
-        prefix = proxy_prefix(patch.read_text(encoding="utf-8")) or "/ai"
         failure = start(workdir, plan, port, log=log, prefix=prefix)
         if failure is None:
             # A fixed port usually comes with the origin "localhost", so open the page under that name.
@@ -505,6 +604,7 @@ def main():
     parser.add_argument("--ref", default="HEAD")
     parser.add_argument("--patch", type=Path, help="The patch from patch.py.")
     parser.add_argument("--config", type=Path, help="pnp.yaml that points to the approved package.")
+    parser.add_argument("--docs", type=Path, help="Project Markdown documents to index for the assistant.")
     parser.add_argument("--widget", type=Path, help="Prebuilt pnp-ai-react-*.tgz; otherwise build sdk/ in Docker.")
     parser.add_argument("--workdir", type=Path, required=True, help="Where the demo is assembled, outside the checkout.")
     parser.add_argument("--port", type=int, default=0, help="Port of the demo on this machine; a free one by default.")
@@ -527,6 +627,8 @@ def main():
         repo = Path(os.fsdecode(git(args.repo, "rev-parse", "--show-toplevel")).strip()).resolve()
         if workdir.is_relative_to(repo):
             parser.error("Choose a workdir outside the analyzed repository.")
+        if args.docs and not args.docs.is_dir():
+            parser.error("--docs must point to an existing directory.")
         if not shutil.which("docker"):
             raise ValueError("не найдено: docker")
         if subprocess.run(["docker", "info"], capture_output=True).returncode:
@@ -550,6 +652,8 @@ def main():
             model_env["OPENAI_REASONING_EFFORT"] = os.environ["OPENAI_REASONING_EFFORT"]
         if os.environ.get("OPENAI_BASE_URL"):
             model_env["OPENAI_BASE_URL"] = from_container(os.environ["OPENAI_BASE_URL"])
+        if os.environ.get("PNP_EMBEDDING_BASE_URL"):
+            model_env["PNP_EMBEDDING_BASE_URL"] = from_container(os.environ["PNP_EMBEDDING_BASE_URL"])
         started = time.monotonic()
         kept = workdir / "plan.json"
         sidecar = Path(f"{args.patch}.json")  # written by patch.py next to the patch
@@ -560,6 +664,7 @@ def main():
                 result = launch(client, args.model, Snapshot(repo, args.ref), patch=args.patch, config=args.config,
                                 widget=widget, workdir=workdir, host_port=args.port or free_port(),
                                 model_env=model_env, attempts=args.attempts, log=log, dependencies=needed,
+                                docs=args.docs,
                                 known=json.loads(kept.read_text(encoding="utf-8")) if kept.exists() else None)
         except ValueError as error:
             remember(workdir, started, started=False, error=str(error))

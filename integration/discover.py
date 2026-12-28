@@ -63,16 +63,16 @@ class Snapshot:
     def __init__(self, repo, revision):
         self.repo = repo
         self.commit = git(repo, "rev-parse", "--verify", "--end-of-options", revision + "^{commit}").decode().strip()
-        self.files = {}
+        self.blobs = {}
         for record in git(repo, "ls-tree", "-rlz", self.commit).split(b"\0"):
             if not record:
                 continue
             metadata, name = record.split(b"\t", 1)
             mode, kind, oid, size = metadata.split()
             if kind == b"blob" and mode in (b"100644", b"100755") and int(size) <= 500_000:
-                self.files[os.fsdecode(name)] = oid.decode()
+                self.blobs[os.fsdecode(name)] = oid.decode()
         self.files = {
-            path: oid for path, oid in self.files.items()
+            path: oid for path, oid in self.blobs.items()
             if Path(path).suffix.lower() in {
                 ".md", ".txt", ".json", ".yaml", ".yml", ".js", ".jsx", ".ts",
                 ".tsx", ".py", ".rb", ".go", ".java", ".kt", ".cs", ".php", ".rs", ".sql",

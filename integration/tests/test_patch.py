@@ -76,6 +76,15 @@ def test_checked_plan_becomes_a_patch_that_git_applies(repo):
     assert "AI_RUNTIME_URL" in (repo / "web" / "vite.config.js").read_text(encoding="utf-8")
 
 
+def test_generated_widget_gets_project_id_without_changing_proxy_route(repo):
+    proxy = {**PROXY, "replace": PROXY["replace"].replace(
+        " rewrite:", " headers: {'X-PNP-App-ID': 'abcd1234abcd'}, rewrite:")}
+    client = Script(plan(IMPORT, WIDGET, proxy))
+    _, changed = plan_patch(client, "m", Snapshot(repo, "HEAD"), app_id="abcd1234abcd")
+    assert '<AssistantWidget appId="abcd1234abcd" endpoint="/ai/agent"' in changed["web/src/App.jsx"][1]
+    assert "headers: {'X-PNP-App-ID': 'abcd1234abcd'}, rewrite: (path)" in changed["web/vite.config.js"][1]
+
+
 @pytest.mark.parametrize("broken, message", [
     (plan(IMPORT, WIDGET), "the proxy is not added"),
     (plan(IMPORT, PROXY), "the widget is not added"),

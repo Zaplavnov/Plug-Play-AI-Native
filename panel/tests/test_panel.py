@@ -182,6 +182,64 @@ def test_bad_sources_are_refused_with_a_message(panel):
     assert client.get("/api/projects/../../etc").status_code == 404
 
 
+def test_git_project_accepts_markdown_materials_and_detail_only_lists_names(panel):
+    client, runner = panel
+    runner.start = lambda project, stage, **kwargs: None
+    response = client.post("/api/projects", data={
+        "git_url": "https://github.com/example/shop",
+        "description": "Каталог товаров и правила оформления заказов.",
+    }, files=[
+        ("documents", ("catalog.md", "# Каталог\nОписание товаров".encode(), "text/markdown")),
+        ("documents", ("Условия доставки.md", "# Заказы\nБесплатная доставка от пяти товаров".encode(), "text/markdown")),
+    ])
+    assert response.status_code == 201
+    project = response.json()
+    detail = client.get(f"/api/projects/{project['id']}").json()
+    assert detail["summary"]["materials"] == {
+        "documents": ["catalog.md", "Условия доставки.md"], "has_description": True,
+    }
+    root = client.workspace / project["id"]
+    assert (root / "docs/catalog.md").read_text(encoding="utf-8").startswith("# Каталог")
+    assert (root / "docs/Условия доставки.md").exists()
+    assert "Каталог товаров" in (root / "docs/description/description.md").read_text(encoding="utf-8")
+    assert "Бесплатная доставка" not in response.text and "Каталог товаров" not in response.text
+
+
+@pytest.mark.parametrize("name,content", [
+    ("../escape.md", b"x"), ("CON.md", b"x"), ("notes.txt", b"x"), ("bad.md", b"\xff"),
+])
+def test_invalid_materials_are_rejected_before_project_creation(panel, name, content):
+    client, _ = panel
+    response = client.post("/api/projects", data={"git_url": "https://github.com/example/shop"},
+                           files=[("documents", (name, content, "text/markdown"))])
+    assert response.status_code == 400
+    assert client.get("/api/projects").json() == []
+
+
+def test_duplicate_material_names_and_oversized_description_are_rejected(panel):
+    client, _ = panel
+    duplicate = client.post("/api/projects", data={"git_url": "https://github.com/example/shop"}, files=[
+        ("documents", ("Guide.md", b"one", "text/markdown")),
+        ("documents", ("guide.md", b"two", "text/markdown")),
+    ])
+    assert duplicate.status_code == 400
+    too_long = client.post("/api/projects", data={"git_url": "https://github.com/example/shop", "description": "x" * 20001})
+    assert too_long.status_code == 400
+    assert client.get("/api/projects").json() == []
+
+
+def test_description_only_with_empty_browser_file_placeholder(panel):
+    client, runner = panel
+    runner.start = lambda project, stage, **kwargs: None
+    response = client.post("/api/projects", data={
+        "git_url": "https://github.com/example/shop", "description": "Описание приложения",
+    }, files=[("documents", ("", b"", "application/octet-stream"))])
+    assert response.status_code == 201
+    details = response.json()["summary"]["materials"]
+    assert details == {"documents": [], "has_description": True}
+    assert (client.workspace / response.json()["id"] / "docs/description/description.md").exists()
+
+
 def test_page_is_served(panel):
     client, _ = panel
     assert "Панель разработчика" in client.get("/").text

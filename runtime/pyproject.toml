@@ -7,11 +7,13 @@ dependencies = [
   "ag-ui-langgraph>=0.1.0",
   "ag-ui-protocol>=1.0.0",
   "fastapi>=0.115",
+  "faiss-cpu>=1.13.2,<2",
   "httpx>=0.27,<1",
   "langchain>=1,<2",
   "langchain-openai>=1,<2",
   "langgraph>=1,<2",
   "langgraph-checkpoint-sqlite>=2",
+  "numpy>=1.26,<3",
   "pydantic>=2,<3",
   "pyyaml>=6",
   "uvicorn>=0.30",
@@ -26,6 +28,7 @@ pnp-eval = "pnp_runtime.evals:main"
 pnp-approve = "pnp_runtime.approve:main"
 pnp-serve = "pnp_runtime.server:main"
 pnp-trace = "pnp_runtime.trace:main"
+pnp-index = "pnp_runtime.rag:main"
 
 [build-system]
 requires = ["hatchling"]

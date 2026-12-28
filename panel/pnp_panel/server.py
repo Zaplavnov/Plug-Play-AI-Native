@@ -17,8 +17,12 @@ from fastapi.responses import FileResponse, PlainTextResponse
 from pydantic import BaseModel
 
 from .demo_access import DemoAccessError, demo_address, demo_ready, public_url
-from .projects import STAGES, Project, ProjectError, Projects, check_git_url, name_from_url, now, unpack_archive
+from .projects import (
+    DESCRIPTION_PATH, MAX_DOCUMENT_BYTES, MAX_DOCUMENTS, STAGES, Project, ProjectError, Projects,
+    check_git_url, name_from_url, now, unpack_archive, validate_materials,
+)
 from .stages import INTEGRATION, Runner, save_approval
+from .publication import preview as publication_preview, publish as publish_integration
 
 # The quality report is a script of the integration project that needs nothing but its own file.
 _spec = importlib.util.spec_from_file_location("pnp_report", INTEGRATION / "report.py")
@@ -32,6 +36,10 @@ MAX_UPLOAD_BYTES = 100 * 1024 * 1024
 class Decisions(BaseModel):
     # Capability id -> {"approved": bool, "confirmation": "none" | "required"}.
     capabilities: dict[str, dict]
+
+
+class PublicationRequest(BaseModel):
+    api_url: str
 
 
 def listens(port: int) -> bool:
@@ -81,6 +89,11 @@ def overview(project: Project) -> dict:
             del step["requests"]  # the page shows counts and what was lost, not the full lists
     except (OSError, ValueError, KeyError, TypeError):
         report = None  # a stage is writing its file right now; the next poll will read it whole
+    docs = project.file("docs")
+    summary["materials"] = {
+        "documents": sorted(path.name for path in docs.glob("*.md")),
+        "has_description": project.file(DESCRIPTION_PATH).is_file(),
+    }
     return {**state, "summary": summary, "report": report, "server_time": now()}
 
 
@@ -130,7 +143,29 @@ def create_app(workspace: Path, runner: Runner | None = None) -> FastAPI:
         return [overview(project) for project in projects.all()]
 
     @app.post("/api/projects", status_code=201)
-    async def create_project(git_url: str | None = Form(None), archive: UploadFile | None = File(None)):
+    async def create_project(
+        git_url: str | None = Form(None),
+        archive: UploadFile | None = File(None),
+        documents: list[UploadFile | str] | None = File(None),
+        description: str | None = Form(None),
+    ):
+        if len(documents or []) > MAX_DOCUMENTS:
+            raise HTTPException(400, f"Можно загрузить не больше {MAX_DOCUMENTS} Markdown-файлов.")
+        uploaded = []
+        for document in documents or []:
+            if isinstance(document, str):
+                if document:
+                    raise HTTPException(400, "Документацию нужно прикрепить файлом Markdown.")
+                continue
+            if document.filename:
+                content = await document.read(MAX_DOCUMENT_BYTES + 1)
+                if len(content) > MAX_DOCUMENT_BYTES:
+                    raise HTTPException(413, "Markdown-файл больше 2 МБ.")
+                uploaded.append((document.filename, content))
+        try:
+            materials = validate_materials(uploaded, description)
+        except ProjectError as error:
+            raise HTTPException(400, str(error)) from None
         if archive is not None and archive.filename:
             data = await archive.read(MAX_UPLOAD_BYTES + 1)
             if len(data) > MAX_UPLOAD_BYTES:
@@ -139,14 +174,16 @@ def create_app(workspace: Path, runner: Runner | None = None) -> FastAPI:
             started = now()
             try:
                 unpack_archive(data, project.repo)
+                project.save_materials(materials, description)
             except ProjectError as error:
                 projects.delete(project)
                 raise HTTPException(400, str(error)) from None
             project.update("source", status="done", started=started, finished=now())
         elif git_url:
-            url = guarded(lambda: check_git_url(git_url))
-            project = projects.create(name_from_url(url), url)
-            runner.start(project, "source", git_url=url)
+            git_url = guarded(lambda: check_git_url(git_url))
+            project = projects.create(name_from_url(git_url), git_url)
+            project.save_materials(materials, description)
+            runner.start(project, "source", git_url=git_url)
         else:
             raise HTTPException(400, "Укажите ссылку на репозиторий или загрузите архив с кодом.")
         return overview(project)
@@ -168,8 +205,8 @@ def create_app(workspace: Path, runner: Runner | None = None) -> FastAPI:
     def stop_demo(project_id: str):
         project = find(project_id)
         with demo_lock:
-            if project.state["stages"]["launch"]["status"] == "running":
-                raise HTTPException(400, "Дождитесь окончания запуска.")
+            if any(project.state["stages"][name]["status"] == "running" for name in ("launch", "evaluate", "publish")):
+                raise HTTPException(400, "Дождитесь окончания текущего этапа.")
             runner.stop_demo(project)
             project.update("launch", status="pending", error=None, started=None, finished=None)
         return overview(project)
@@ -293,11 +330,33 @@ def create_app(workspace: Path, runner: Runner | None = None) -> FastAPI:
             "config": project.file("pnp.yaml").read_text(encoding="utf-8"),
         }
 
+    @app.get("/api/projects/{project_id}/publication")
+    def publication(project_id: str):
+        return publication_preview(find(project_id))
+
+    @app.post("/api/projects/{project_id}/publication")
+    def start_publication(project_id: str, request: PublicationRequest):
+        project = find(project_id)
+        with demo_lock:
+            if any(stage["status"] == "running" for stage in project.state["stages"].values()):
+                raise HTTPException(409, "Дождитесь окончания текущего этапа.")
+            project.update("publish", status="running", started=now(), finished=None, error=None)
+        try:
+            pull = publish_integration(project, request.api_url)
+        except ProjectError as error:
+            project.update("publish", status="failed", finished=now(), error=str(error))
+            raise HTTPException(400, str(error)) from None
+        except Exception:
+            project.update("publish", status="failed", finished=now(), error="Ошибка подготовки публикации.")
+            raise
+        project.update("publish", status="done", finished=now())
+        return {"pull_request": pull, "runtime_registration": project.state["runtime_registration"]}
+
     @app.get("/api/projects/{project_id}/files/{name}")
     def download(project_id: str, name: str):
         project = find(project_id)
         if name not in {"survey.json", "catalog.json", "approval.yaml", "package.approved.json", "pnp.yaml",
-                        "assistant.patch", "evals.yaml", "eval-report.json"} or not project.file(name).exists():
+                        "assistant.patch", "assistant.patch.json", "evals.yaml", "eval-report.json"} or not project.file(name).exists():
             raise HTTPException(404, "Файла нет.")
         return FileResponse(project.file(name), filename=name)
 

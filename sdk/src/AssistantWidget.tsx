@@ -19,6 +19,8 @@ import styles from "./styles.css?inline";
 export type AssistantWidgetProps = {
   /** URL of the runtime agent endpoint, proxied by the application. */
   endpoint?: string;
+  /** Public application ID for shared runtime routing. */
+  appId?: string;
   /** Extra request headers, for applications that authorize with a token. */
   headers?: Record<string, string>;
   title?: string;
@@ -66,13 +68,38 @@ function useStyles() {
   }, []);
 }
 
-/** Models mark emphasis and code the Markdown way; show those two, leave the rest as written. */
+/** Accept only web links and same-origin absolute paths from assistant Markdown. */
+function safeLink(href: string): string | undefined {
+  if (href.startsWith("/") && !href.startsWith("//") && !href.startsWith("/\\")) return href;
+  try {
+    const url = new URL(href);
+    return url.protocol === "http:" || url.protocol === "https:" ? url.href : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Render the small Markdown subset used in assistant replies without injecting HTML. */
 function inline(text: string) {
-  return text.split(/(\*\*[^*\n]+\*\*|`[^`\n]+`)/).map((piece, index) => {
-    if (piece.length > 4 && piece.startsWith("**") && piece.endsWith("**")) return <strong key={index}>{piece.slice(2, -2)}</strong>;
-    if (piece.length > 2 && piece.startsWith("`") && piece.endsWith("`")) return <code key={index}>{piece.slice(1, -1)}</code>;
-    return piece;
-  });
+  const token = /\[([^\]\n]+)\]\(([^\s)]+)\)|(\*\*[^*\n]+\*\*|`[^`\n]+`)/g;
+  const nodes: React.ReactNode[] = [];
+  let start = 0;
+  let match: RegExpExecArray | null;
+  while ((match = token.exec(text))) {
+    if (match.index > start) nodes.push(text.slice(start, match.index));
+    if (match[1] !== undefined) {
+      const href = safeLink(match[2]);
+      nodes.push(href ? <a key={match.index} href={href} target="_blank" rel="noopener noreferrer">{match[1]}</a> : match[1]);
+    } else {
+      const piece = match[3];
+      nodes.push(piece.startsWith("**")
+        ? <strong key={match.index}>{piece.slice(2, -2)}</strong>
+        : <code key={match.index}>{piece.slice(1, -1)}</code>);
+    }
+    start = token.lastIndex;
+  }
+  if (start < text.length) nodes.push(text.slice(start));
+  return nodes;
 }
 
 function TextPart({ text }: { text: string }) {
@@ -94,7 +121,7 @@ function useTitles(endpoint: string, headers?: Record<string, string>) {
       current = false;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [endpoint]);
+  }, [endpoint, headers]);
   return titles;
 }
 
@@ -211,6 +238,7 @@ function Thread({ placeholder, greeting }: { placeholder: string; greeting: stri
 
 /** Floating chat with the application's AI assistant. */
 export function AssistantWidget({
+  appId,
   endpoint = "/ai/agent",
   headers,
   title = "Ассистент",
@@ -229,9 +257,20 @@ export function AssistantWidget({
   const [open, setOpen] = useState(defaultOpen);
   const headersKey = JSON.stringify(headers ?? {});
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  const agent = useMemo(() => new HttpAgent({ url: endpoint, headers }), [endpoint, headersKey]);
+  const [sessionId] = useState(() => {
+    if (!globalThis.crypto) return undefined;
+    const bytes = globalThis.crypto.getRandomValues(new Uint8Array(16));
+    return Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
+  });
+  const requestHeaders = useMemo(() => {
+    const result = new Headers(JSON.parse(headersKey || "{}"));
+    if (appId) result.set("X-PNP-App-ID", appId);
+    if (appId && sessionId) result.set("X-PNP-Session-ID", sessionId);
+    return Object.fromEntries(result.entries());
+  }, [headersKey, appId, sessionId]);
+  const agent = useMemo(() => new HttpAgent({ url: endpoint, headers: requestHeaders }), [endpoint, requestHeaders]);
   const runtime = useAgUiRuntime({ agent, joinAdjacentAssistantMessages: true });
-  const titles = useTitles(endpoint, headers);
+  const titles = useTitles(endpoint, requestHeaders);
 
   // A modal dialog of the application (MUI, Radix and others) pulls focus back into itself when it sees
   // focus land outside. The chat is not part of the dialog, so keep its focus events to itself.

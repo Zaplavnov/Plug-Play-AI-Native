@@ -3,8 +3,10 @@
 import json
 from pathlib import Path
 
+import httpx
 import pytest
 import yaml
+from pnp_runtime import rag
 
 from test_patch import repo  # noqa: F401  (a small repository with web/ and a root package.json)
 from test_stages import Script
@@ -72,7 +74,77 @@ def test_plan_becomes_two_containers_and_the_key_stays_out_of_the_files(repo):  
     compose = json.loads(files["compose.json"])
     assert compose["services"]["app"]["ports"] == ["127.0.0.1:8730:5173"]  # only the page, only on this machine
     assert "OPENAI_API_KEY" in compose["services"]["runtime"]["environment"]  # a name: the value comes from the environment
+    assert "PNP_EMBEDDING_API_KEY" in compose["services"]["runtime"]["environment"]
     assert "ports" not in compose["services"]["runtime"]
+
+
+def test_prepare_materials_preserves_the_previous_snapshot_on_embedding_failure(tmp_path, monkeypatch):
+    uploads = tmp_path / "docs"
+    uploads.mkdir()
+    guide = uploads / "guide.MD"
+    guide.write_text("original", encoding="utf-8")
+    config = tmp_path / "demo" / "config"
+
+    def index(db, app_id, docs, model, source_base_url):
+        assert app_id == launch.SINGLE_APP_RAG_ID and model == launch.EMBEDDING_MODEL
+        assert source_base_url == "/api/pnp-ai/docs"
+        db.write_text((docs / "uploads" / "guide.md").read_text(encoding="utf-8"), encoding="utf-8")
+        return 1
+
+    monkeypatch.setattr(launch, "index_documents", index)
+    assert launch.prepare_materials(uploads, config, "/api/pnp-ai") == 1
+
+    def unavailable(*args):
+        raise httpx.ConnectError("provider unavailable")
+
+    guide.write_text("replacement", encoding="utf-8")
+    monkeypatch.setattr(launch, "index_documents", unavailable)
+    with pytest.raises(ValueError, match="PNP_EMBEDDING_BASE_URL"):
+        launch.prepare_materials(uploads, config, "/api/pnp-ai")
+
+    assert (config / "materials" / "docs" / "uploads" / "guide.md").read_text(encoding="utf-8") == "original"
+    assert (config / "materials" / "rag.sqlite3").read_text(encoding="utf-8") == "original"
+    assert list(config.iterdir()) == [config / "materials"]
+
+
+def test_materials_combine_committed_repo_docs_with_uploads(repo, tmp_path, monkeypatch):
+    (repo / "docs").mkdir()
+    (repo / "vendor").mkdir()
+    (repo / "README").write_text("Committed introduction", encoding="utf-8")
+    (repo / "docs" / "Guide.rst").write_text("Committed instructions", encoding="utf-8")
+    (repo / "vendor" / "guide.md").write_text("Vendor documentation", encoding="utf-8")
+    (repo / "records.txt").write_text("Data file", encoding="utf-8")
+    launch.git(repo, "add", "README", "docs", "vendor", "records.txt")
+    launch.git(repo, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-qm", "docs")
+    snapshot = Snapshot(repo, "HEAD")
+    (repo / "README").write_text("Uncommitted edit", encoding="utf-8")
+    (repo / "untracked.md").write_text("Untracked document", encoding="utf-8")
+    uploads = tmp_path / "uploads"
+    uploads.mkdir()
+    (uploads / "README.md").write_text("Separate upload", encoding="utf-8")
+
+    index_documents = launch.index_documents
+
+    def index(db, app_id, docs, model, source_base_url):
+        paths = sorted(docs.rglob("*.md"))
+        found = {str(path.relative_to(docs).parent): [] for path in paths}
+        for path in paths:
+            found[str(path.relative_to(docs).parent)].append(path.read_text(encoding="utf-8"))
+        assert found == {"repository": ["Committed introduction", "Committed instructions"],
+                         "uploads": ["Separate upload"]}
+        return index_documents(db, app_id, docs, model, source_base_url)
+
+    def embed(texts, model):
+        return [(1.0, 0.0) if "instructions" in text else (0.0, 1.0) for text in texts]
+
+    monkeypatch.setattr(rag, "_embed", embed)
+    monkeypatch.setattr(launch, "index_documents", index)
+    config = tmp_path / "demo" / "config"
+    assert launch.prepare_materials(uploads, config, "/ai", snapshot=snapshot) == 3
+    hits = rag.retrieve(config / "materials" / "rag.sqlite3", launch.SINGLE_APP_RAG_ID,
+                        "instructions", launch.EMBEDDING_MODEL)
+    assert hits[0].source.startswith("/ai/docs/repository/")
+    assert "Committed instructions" in hits[0].text
 
 
 def test_ports_fixed_in_the_code_are_published_under_their_own_numbers(repo):  # noqa: F811

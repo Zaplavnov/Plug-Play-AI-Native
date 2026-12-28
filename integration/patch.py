@@ -90,7 +90,7 @@ Two things have to be added:
    application from, so that the browser sends the user's session cookies with chat requests. The runtime
    address comes from the environment variable {RUNTIME_VARIABLE} with the default {DEFAULT_RUNTIME}.
    The request path must reach the runtime without the /ai prefix (/ai/agent -> /agent), the response is a
-   stream and must not be buffered. Put the proxy where the application already forwards or serves its
+   stream and must not be buffered. Preserve X-PNP-App-ID and X-PNP-Session-ID along with the user credentials. Put the proxy where the application already forwards or serves its
    API for the browser: the development server configuration (for example the Vite `server.proxy`) and,
    when the application's own server serves the built UI, that server too. When the framework takes the
    proxy of its development server from a file with a fixed name that the application does not have yet,
@@ -190,14 +190,35 @@ def unified(changed):
     return "".join(parts)
 
 
-def plan_patch(client, model, snapshot, *, hint=None, max_rounds=24):
+def plan_patch(client, model, snapshot, *, hint=None, app_id=None, max_rounds=24):
     task = "Изучи репозиторий и подключи ассистента."
+    if app_id:
+        task += (
+            f" Серверный прокси должен устанавливать заголовок X-PNP-App-ID в {app_id}, "
+            "заменяя значение от клиента. Если production прокси настраивается отдельно, укажи это в примечаниях. "
+            "Оставь JSX без свойства appId: его добавит платформа."
+        )
     if hint:
         task += f"\n\nПожелание разработчика: {hint}"
 
     def parse(text):
         plan = Plan.model_validate_json(text)
-        return plan, apply_plan(snapshot, plan)
+        changed = apply_plan(snapshot, plan)
+        if app_id:
+            if not any(re.search(r"x-pnp-app-id", new, re.IGNORECASE) and app_id in new
+                       for _, new in changed.values()):
+                raise ValueError("Configure the proxy to set X-PNP-App-ID to the project's ID.")
+            widgets = 0
+            for path, (old, new) in changed.items():
+                pattern = r"<AssistantWidget(?=\s)"
+                if re.search(pattern, old) or re.search(r"<AssistantWidget\s+[^>]*\bappId\s*=", new):
+                    raise ValueError("Add one new AssistantWidget without an appId; the platform supplies it.")
+                new, count = re.subn(pattern, f'<AssistantWidget appId="{app_id}"', new)
+                widgets += count
+                changed[path] = old, new
+            if widgets != 1:
+                raise ValueError("Render exactly one AssistantWidget.")
+        return plan, changed
 
     return explore(
         client, model,
@@ -225,9 +246,12 @@ def main():
     parser.add_argument("repo", type=Path)
     parser.add_argument("--ref", default="HEAD")
     parser.add_argument("--model", default=os.environ.get("OPENAI_MODEL"))
+    parser.add_argument("--app-id", help="Public application identifier assigned by the panel.")
     parser.add_argument("--hint", help="A wish for the patch, e.g. where the widget should appear.")
     parser.add_argument("--output", type=Path, required=True, help="The patch file, outside the checkout.")
     args = parser.parse_args()
+    if args.app_id and not re.fullmatch(r"[A-Za-z0-9_-]{1,80}", args.app_id):
+        parser.error("Invalid --app-id.")
     if not args.model:
         parser.error("Specify --model or set OPENAI_MODEL.")
     try:
@@ -236,11 +260,13 @@ def main():
             parser.error("Choose an output path outside the analyzed repository.")
         snapshot = Snapshot(repo, args.ref)
         with OpenAI(timeout=600, max_retries=1) as client:
-            plan, changed = plan_patch(client, args.model, snapshot, hint=args.hint)
+            plan, changed = plan_patch(client, args.model, snapshot, hint=args.hint, app_id=args.app_id)
         args.output.write_text(unified(changed), encoding="utf-8")
         # What the patch needs besides itself, for the launch stage and for the developer.
         Path(f"{args.output}.json").write_text(json.dumps(
-            {"frontend": plan.frontend, "dependencies": [item.model_dump() for item in plan.dependencies],
+            {"app_id": args.app_id, "frontend": plan.frontend,
+             "proxy_prefix": next((prefix for _, new in changed.values() if (prefix := proxy_prefix(new))), ENDPOINT.removesuffix("/agent")),
+             "dependencies": [item.model_dump() for item in plan.dependencies],
              "notes": plan.notes}, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         # The patch must apply to the commit it was planned for.
         subprocess.run(

@@ -21,7 +21,10 @@ REPOSITORY = Path(__file__).resolve().parents[2]
 INTEGRATION = REPOSITORY / "integration"
 # The stages run in the integration project's own environment, not in the panel's.
 # Git must fail on a private repository instead of waiting for a password nobody can type.
-STAGE_ENVIRONMENT = {name: value for name, value in os.environ.items() if name != "VIRTUAL_ENV"} | {"GIT_TERMINAL_PROMPT": "0"}
+STAGE_ENVIRONMENT = {
+    name: value for name, value in os.environ.items()
+    if name.upper() not in {"VIRTUAL_ENV", "PNP_GITHUB_TOKEN"}
+} | {"GIT_TERMINAL_PROMPT": "0", "PYTHONUTF8": "1"}
 
 
 def stage_script(name: str, *arguments: str) -> list[str]:
@@ -43,11 +46,12 @@ def commands(project: Project, stage: str, *, git_url: str | None = None, model:
         return [stage_script("generate", out("catalog.approved.json"), "--model", model, "--output", out("package.json"),
                              "--config-output", out("pnp.yaml"), "--base-url", "http://127.0.0.1:8000")]
     if stage == "patch":
-        return [stage_script("patch", repo, "--model", model, "--output", out("assistant.patch"))]
+        return [stage_script("patch", repo, "--model", model, "--output", out("assistant.patch"), "--app-id", project.id)]
     demo = ["--workdir", out("demo")]
     if stage == "launch":
+        docs = ["--docs", str(project.file("docs"))] if project.file("docs").is_dir() else []
         return [stage_script("launch", repo, "--patch", out("assistant.patch"), "--config", out("pnp.yaml"),
-                             "--model", model, *demo)]
+                             "--model", model, *demo, *docs)]
     if stage == "stop":
         return [stage_script("launch", "--down", *demo)]
     if stage == "evaluate":
@@ -166,7 +170,10 @@ class Runner:
         if process is None or process.poll() is not None:
             raise ProjectError("Сейчас ничего не выполняется.")
         self.cancelled.add(project.id)
-        os.killpg(process.pid, signal.SIGTERM)
+        if os.name == "nt":
+            process.terminate()
+        else:
+            os.killpg(process.pid, signal.SIGTERM)
 
     def stop_demo(self, project: Project) -> None:
         """Stop the containers of the project's demo, if it has one."""

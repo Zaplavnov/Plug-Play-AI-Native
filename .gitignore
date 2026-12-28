@@ -11,3 +11,8 @@
 
 # Generated Python bytecode
 __pycache__/
+
+# Local JavaScript build output and credentials
+node_modules/
+dist/
+.env
